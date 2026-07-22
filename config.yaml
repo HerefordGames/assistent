@@ -1,0 +1,38 @@
+assistant:
+  name: "Ассистент"
+  language: ru
+  wake_words: ["ассистент", "эй"]
+  stop_words: ["стоп", "stop", "тише", "замолчи", "хватит"]
+
+llm:
+  base_url: "http://127.0.0.1:8080"
+  model: "local"
+  timeout_sec: 60
+  max_retries: 2
+  # Fallback when CUDA/PTX crashes llama-server (status 500, 0xc0000409)
+  fallback:
+    enabled: true
+    restart_on_crash: true
+    cpu_flags: ["--n-gpu-layers", "0"]
+    user_message: "Модель временно недоступна из‑за ошибки GPU. Переключаюсь на CPU — это займёт чуть больше времени."
+
+voice:
+  stt_engine: whisper
+  tts_engine: pyttsx3
+  listen_timeout_sec: 8
+
+tools:
+  enabled:
+    - email
+    - system
+
+email:
+  smtp_host: "smtp.gmail.com"
+  smtp_port: 587
+  use_tls: true
+  # Credentials via env: ASSISTANT_EMAIL_USER, ASSISTANT_EMAIL_PASSWORD
+  default_from: ""
+
+learning:
+  log_path: "data/interaction_log.jsonl"
+  auto_analyze: true
