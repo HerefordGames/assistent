@@ -24,6 +24,7 @@ class CloudRunResult:
     result_text: str
     error: str | None = None
     pr_url: str | None = None
+    branch: str | None = None
 
 
 PLACEHOLDER_REPO_MARKERS = (
@@ -150,6 +151,9 @@ class CursorCloudClient:
         last_status = str(run.get("status") or "RUNNING")
         result_text = ""
         pr_url: str | None = None
+        branch: str | None = None
+
+        logger.info("Cursor cloud agent started: %s run=%s", agent_id, run_id)
 
         while time.monotonic() < deadline:
             try:
@@ -164,12 +168,23 @@ class CursorCloudClient:
                 result_text = str(run_data.get("result") or "")
                 git = run_data.get("git") or {}
                 branches = git.get("branches") or []
-                for branch in branches:
-                    if branch.get("prUrl"):
-                        pr_url = str(branch["prUrl"])
-                        break
+                for item in branches:
+                    if item.get("prUrl"):
+                        pr_url = str(item["prUrl"])
+                    if item.get("branch"):
+                        branch = str(item["branch"])
                 success = last_status == "FINISHED"
-                error = None if success else f"Cursor cloud run {last_status}"
+                error = None if success else (
+                    result_text[:300] if result_text else f"Cursor cloud run {last_status}"
+                )
+                logger.info(
+                    "Cursor cloud finished: status=%s agent=%s run=%s branch=%s pr=%s",
+                    last_status,
+                    agent_id,
+                    run_id,
+                    branch,
+                    pr_url,
+                )
                 return CloudRunResult(
                     success=success,
                     status=last_status,
@@ -178,7 +193,10 @@ class CursorCloudClient:
                     result_text=result_text,
                     error=error,
                     pr_url=pr_url,
+                    branch=branch,
                 )
+
+            logger.debug("Cursor cloud polling: status=%s run=%s", last_status, run_id)
 
             time.sleep(self.poll_interval_seconds)
 

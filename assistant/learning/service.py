@@ -277,8 +277,8 @@ class LearningService:
                 logger.info("Trying Cursor self-evolution")
                 run_result = await asyncio.to_thread(self.cursor.run_improvement, cursor_prompt)
                 if run_result.success:
-                    if run_result.via == "cloud" and run_result.pr_url:
-                        return self._finish_cloud_pr(improvement_id, run_result)
+                    if run_result.via == "cloud" and self.cursor.repo_url:
+                        return self._finish_cloud_repo(improvement_id, run_result)
                     if run_result.via == "cloud" and not self.cursor.repo_url:
                         applied = await self._apply_cloud_json(run_result.result_text)
                         if applied.success:
@@ -307,9 +307,16 @@ class LearningService:
                         "message": f"Не удалось улучшить: {run_result.error}",
                     }
                 if run_result.error:
-                    logger.warning("Cursor failed (%s), trying fallback", run_result.error)
+                    logger.warning("Cursor failed (%s)", run_result.error)
+                    if self.cursor.repo_url:
+                        return self._finish_cursor_failure(improvement_id, run_result)
 
-            if self._llm and self.evolution_mode != "cursor":
+            use_ollama_fallback = (
+                self._llm
+                and self.evolution_mode != "cursor"
+                and not self.cursor.repo_url
+            )
+            if use_ollama_fallback:
                 logger.info("Running local LLM self-evolution (Ollama fallback)")
                 local = LocalCodeEvolver(PROJECT_ROOT, self._llm)
                 local_result = await local.evolve(cursor_prompt)
@@ -369,25 +376,40 @@ class LearningService:
             ),
         }
 
-    def _finish_cloud_pr(self, improvement_id: int, run_result) -> dict[str, Any]:
+    def _finish_cloud_repo(self, improvement_id: int, run_result) -> dict[str, Any]:
         self._last_evolve_at = datetime.now(timezone.utc)
         self.memory.mark_feature_requests_processed()
-        summary = (run_result.result_text or "Изменения в репозитории")[:500]
+        summary = (run_result.result_text or "Изменения отправлены в GitHub")[:500]
         self.memory.update_improvement(
             improvement_id,
             "completed",
             cursor_run_id=run_result.run_id,
             result_summary=summary,
         )
-        pr_hint = f" PR: {run_result.pr_url}" if run_result.pr_url else ""
+        parts = ["Cursor Cloud завершил работу."]
+        if run_result.pr_url:
+            parts.append(f"Pull Request: {run_result.pr_url}")
+        elif run_result.branch:
+            parts.append(f"Ветка: {run_result.branch}")
+        if run_result.agent_id:
+            parts.append(f"Статус: https://cursor.com/agents/{run_result.agent_id}")
+        parts.append("Выполните git pull и перезапустите ассистента.")
         return {
             "success": True,
-            "message": (
-                f"Cursor Cloud завершил работу.{pr_hint} "
-                "Скачайте изменения из GitHub и перезапустите ассистента."
-            ),
+            "message": " ".join(parts),
             "run_id": run_result.run_id,
         }
+
+    def _finish_cursor_failure(self, improvement_id: int, run_result) -> dict[str, Any]:
+        error = run_result.error or "Неизвестная ошибка Cursor"
+        dashboard = (
+            f" https://cursor.com/agents/{run_result.agent_id}"
+            if run_result.agent_id
+            else ""
+        )
+        message = f"Cursor Cloud не завершил улучшение: {error}.{dashboard}"
+        self.memory.update_improvement(improvement_id, "failed", result_summary=error)
+        return {"success": False, "message": message}
 
     def _finish_evolution(self, improvement_id: int, run_result, via: str = "Cursor") -> dict[str, Any]:
         self._last_evolve_at = datetime.now(timezone.utc)

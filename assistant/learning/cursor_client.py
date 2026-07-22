@@ -38,6 +38,7 @@ class CursorRunResult:
     error: str | None = None
     agent_id: str | None = None
     pr_url: str | None = None
+    branch: str | None = None
     via: str = "local"
 
 
@@ -230,6 +231,7 @@ class CursorImprovementClient:
             result_text=cloud.result_text,
             error=cloud.error,
             pr_url=cloud.pr_url,
+            branch=cloud.branch,
             via="cloud",
         )
 
