@@ -9,10 +9,11 @@ from typing import Any
 from assistant.config import AppConfig
 from assistant.core.state import AssistantState
 from assistant.learning import tools as learning_tools
-from assistant.learning.reflection import is_stop_command
+from assistant.learning.reflection import is_frustration_command, is_stop_command
 from assistant.learning.service import LearningService
-from assistant.llm.base import SYSTEM_PROMPT, LLMClient
+from assistant.llm.base import SYSTEM_PROMPT, LLMResponse
 from assistant.llm.factory import create_llm_client
+from assistant.llm.openai_compatible_client import OpenAICompatibleClient
 from assistant.narrator import Narrator
 from assistant.tools.registry import ToolRegistry
 from assistant.voice.listener import EvolveHotkey, VoiceListener
@@ -81,6 +82,8 @@ class Orchestrator:
         self._running = False
         self._pending: PendingAction | None = None
         self._max_history = 30
+        self._quiet_listen = False
+        self._llm_fallback_attempted = False
 
     def _trim_messages(self) -> None:
         if len(self.messages) <= self._max_history:
@@ -170,6 +173,14 @@ class Orchestrator:
             )
             return
 
+        if is_stop_command(text):
+            await self._handle_stop()
+            return
+
+        if is_frustration_command(text):
+            await self._handle_frustration(text)
+            return
+
         if awaiting_confirmation:
             await self._process_confirmation_text(text)
             return
@@ -178,19 +189,39 @@ class Orchestrator:
 
     async def _on_listen_start(self) -> None:
         self.state = AssistantState.LISTENING
-        await self.narrator.announce("Слушаю")
+        if not self._quiet_listen:
+            await self.narrator.announce("Слушаю")
+        self._quiet_listen = False
+
+    async def _handle_stop(self) -> None:
+        self._pending = None
+        self.state = AssistantState.IDLE
+        self.listener.interrupt()
+        await self.tts.stop()
+        await self.narrator.announce("Остановлено")
+
+    async def _handle_frustration(self, text: str) -> None:
+        self._quiet_listen = True
+        self.learning.start_interaction(text)
+        self._pending = None
+        self.state = AssistantState.IDLE
+        self.listener.interrupt()
+        await self.tts.stop()
+        self.learning.finish_interaction("Понял, замолкаю.")
+        await self.narrator.announce("Понял, замолкаю.")
 
     async def _process_user_text(self, text: str) -> None:
         logger.info("User said: %s", text)
 
         if is_stop_command(text):
-            self._pending = None
-            self.state = AssistantState.IDLE
-            await self.tts.stop()
-            await self.narrator.announce("Остановлено")
+            await self._handle_stop()
             return
 
         learning_reply = await self.learning.process_user_text(text)
+        if learning_reply == "__frustration__":
+            await self._handle_frustration(text)
+            return
+
         if learning_reply:
             self.learning.start_interaction(text)
             self.state = AssistantState.SPEAKING
@@ -204,7 +235,7 @@ class Orchestrator:
         self._trim_messages()
 
         try:
-            response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+            response = await self._chat_with_fallback()
 
             while response.tool_calls:
                 assistant_msg: dict[str, Any] = {
@@ -245,7 +276,7 @@ class Orchestrator:
                     result = await self._execute_tool(call.name, call.arguments)
                     self._append_tool_result(call.name, call.id, result)
 
-                response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+                response = await self._chat_with_fallback()
                 self._trim_messages()
 
             if response.content:
@@ -267,6 +298,34 @@ class Orchestrator:
             return
 
         self.state = AssistantState.IDLE
+
+    async def _chat_with_fallback(self) -> LLMResponse:
+        try:
+            return await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+        except Exception as exc:
+            if self._llm_fallback_attempted or not self._is_gpu_llm_error(exc):
+                raise
+            if not self.config.deepseek_api_key:
+                raise
+            logger.warning("LLM GPU error, falling back to DeepSeek API")
+            self._llm_fallback_attempted = True
+            self.llm = OpenAICompatibleClient(
+                api_key=self.config.deepseek_api_key,
+                model=self.config.deepseek_model,
+                base_url=self.config.deepseek_base_url,
+            )
+            self.llm_provider = "deepseek"
+            self.learning.set_llm(self.llm, self.llm_provider)
+            await self.narrator.announce("Переключаюсь на DeepSeek из-за ошибки видеокарты.")
+            return await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+
+    @staticmethod
+    def _is_gpu_llm_error(exc: Exception) -> bool:
+        text = str(exc).lower()
+        return any(
+            token in text
+            for token in ("cuda", "ptx", "llama-server", "cublas", "gpu")
+        )
 
     @staticmethod
     def _friendly_llm_error(exc: Exception) -> str:
@@ -299,6 +358,10 @@ class Orchestrator:
             self.messages.append({"role": "tool", "content": content})
 
     async def _process_confirmation_text(self, text: str) -> None:
+        if is_stop_command(text):
+            await self._handle_stop()
+            return
+
         if self.narrator.is_denial(text):
             self._pending = None
             self.state = AssistantState.IDLE
@@ -320,7 +383,7 @@ class Orchestrator:
         self._append_tool_result(pending.tool_name, pending.call_id, result)
 
         try:
-            response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+            response = await self._chat_with_fallback()
             if response.content:
                 self.state = AssistantState.SPEAKING
                 self.messages.append({"role": "assistant", "content": response.content})
