@@ -69,6 +69,27 @@ STOP_PHRASES = (
     "тише",
 )
 
+INTERRUPT_PHRASES = (
+    "заебал",
+    "задолбал",
+    "надоел",
+    "хватит слушать",
+    "перестань слушать",
+    "не слушай",
+    "отстань от меня",
+    "заткнись уже",
+    "бесишь",
+)
+
+EMAIL_REQUEST_HINTS = (
+    "e-mail",
+    "email",
+    "e mail",
+    "письм",
+    "почт",
+    "smtp",
+)
+
 
 def normalize(text: str) -> str:
     return text.lower().strip()
@@ -104,6 +125,17 @@ def is_stop_command(text: str) -> bool:
     if normalized in STOP_PHRASES:
         return True
     return contains_phrase(text, STOP_PHRASES)
+
+
+def is_interrupt_command(text: str) -> bool:
+    return contains_phrase(text, INTERRUPT_PHRASES)
+
+
+def is_email_feature_request(text: str) -> bool:
+    normalized = normalize(text)
+    if not is_feature_request(text):
+        return False
+    return any(hint in normalized for hint in EMAIL_REQUEST_HINTS)
 
 
 def extract_remember_content(text: str) -> str:

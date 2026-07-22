@@ -14,8 +14,10 @@ from assistant.learning.reflection import (
     ReflectionEngine,
     extract_remember_content,
     is_correction,
+    is_email_feature_request,
     is_feature_request,
     is_improve_command,
+    is_interrupt_command,
     is_recall_command,
     is_remember_command,
 )
@@ -146,6 +148,12 @@ class LearningService:
             return result.get("message", "Готово.")
 
         if is_feature_request(text):
+            if is_email_feature_request(text):
+                return (
+                    "Отправка email уже доступна. "
+                    "Скажите, например: «Отправь письмо на адрес@mail.ru с темой … и текстом …». "
+                    "Для настройки укажите SMTP_USER и SMTP_PASSWORD в .env."
+                )
             self.memory.log_feature_request(text)
             logger.info("Logged feature request: %s", text)
             return (
@@ -153,6 +161,9 @@ class LearningService:
                 f"Нажмите {self.evolve_hotkey} или скажите «развивайся», "
                 "чтобы я реализовал это через саморазвитие."
             )
+
+        if is_interrupt_command(text):
+            return "__interrupt__"
 
         return None
 

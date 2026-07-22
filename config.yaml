@@ -13,6 +13,7 @@ evolve_hotkey: ctrl+alt+e
 assistant:
   name: Ассистент
   language: ru
+  announce_listening: false
 
 safety:
   require_confirmation: true

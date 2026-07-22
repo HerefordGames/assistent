@@ -9,10 +9,10 @@ from typing import Any
 from assistant.config import AppConfig
 from assistant.core.state import AssistantState
 from assistant.learning import tools as learning_tools
-from assistant.learning.reflection import is_stop_command
+from assistant.learning.reflection import is_interrupt_command, is_stop_command
 from assistant.learning.service import LearningService
-from assistant.llm.base import SYSTEM_PROMPT, LLMClient
-from assistant.llm.factory import create_llm_client
+from assistant.llm.base import SYSTEM_PROMPT, LLMClient, LLMResponse
+from assistant.llm.factory import create_fallback_client, create_llm_client
 from assistant.narrator import Narrator
 from assistant.tools.registry import ToolRegistry
 from assistant.voice.listener import EvolveHotkey, VoiceListener
@@ -66,6 +66,10 @@ class Orchestrator:
         )
         self.narrator = Narrator(self.tts)
         self.llm, self.llm_provider = create_llm_client(config)
+        self._fallback_llm, self._fallback_provider = create_fallback_client(
+            config, self.llm_provider
+        )
+        self._llm_switched = False
         self.learning.set_llm(self.llm, self.llm_provider)
         self.tools = ToolRegistry(
             destructive_tools=config.destructive_tools,
@@ -170,6 +174,10 @@ class Orchestrator:
             )
             return
 
+        if is_stop_command(text) or is_interrupt_command(text):
+            await self._handle_stop(quiet=is_interrupt_command(text) and not is_stop_command(text))
+            return
+
         if awaiting_confirmation:
             await self._process_confirmation_text(text)
             return
@@ -178,19 +186,28 @@ class Orchestrator:
 
     async def _on_listen_start(self) -> None:
         self.state = AssistantState.LISTENING
-        await self.narrator.announce("Слушаю")
+        if self.config.announce_listening:
+            await self.narrator.announce("Слушаю")
+
+    async def _handle_stop(self, quiet: bool = False) -> None:
+        self._pending = None
+        self.state = AssistantState.IDLE
+        self.listener.interrupt()
+        await self.tts.stop()
+        if not quiet:
+            await self.narrator.announce("Остановлено")
 
     async def _process_user_text(self, text: str) -> None:
         logger.info("User said: %s", text)
 
         if is_stop_command(text):
-            self._pending = None
-            self.state = AssistantState.IDLE
-            await self.tts.stop()
-            await self.narrator.announce("Остановлено")
+            await self._handle_stop()
             return
 
         learning_reply = await self.learning.process_user_text(text)
+        if learning_reply == "__interrupt__":
+            await self._handle_stop(quiet=True)
+            return
         if learning_reply:
             self.learning.start_interaction(text)
             self.state = AssistantState.SPEAKING
@@ -204,7 +221,7 @@ class Orchestrator:
         self._trim_messages()
 
         try:
-            response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+            response = await self._llm_chat(self.messages, tools=self.tools.get_definitions())
 
             while response.tool_calls:
                 assistant_msg: dict[str, Any] = {
@@ -245,7 +262,7 @@ class Orchestrator:
                     result = await self._execute_tool(call.name, call.arguments)
                     self._append_tool_result(call.name, call.id, result)
 
-                response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+                response = await self._llm_chat(self.messages, tools=self.tools.get_definitions())
                 self._trim_messages()
 
             if response.content:
@@ -267,6 +284,35 @@ class Orchestrator:
             return
 
         self.state = AssistantState.IDLE
+
+    @staticmethod
+    def _is_llm_hardware_error(exc: Exception) -> bool:
+        text = str(exc).lower()
+        return any(
+            marker in text
+            for marker in ("cuda", "ptx", "llama-server", "ollama недоступна", "status code: 500")
+        )
+
+    async def _llm_chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse:
+        try:
+            return await self.llm.chat(messages, tools=tools)
+        except Exception as exc:
+            if self._fallback_llm and self._is_llm_hardware_error(exc):
+                logger.warning("Primary LLM failed (%s), switching to fallback", exc)
+                if not self._llm_switched:
+                    self._llm_switched = True
+                    await self.narrator.announce(
+                        "Ollama недоступна, переключаюсь на облачную модель."
+                    )
+                self.llm = self._fallback_llm
+                self.llm_provider = self._fallback_provider or self.llm_provider
+                self.learning.set_llm(self.llm, self.llm_provider)
+                return await self.llm.chat(messages, tools=tools)
+            raise
 
     @staticmethod
     def _friendly_llm_error(exc: Exception) -> str:
@@ -320,7 +366,7 @@ class Orchestrator:
         self._append_tool_result(pending.tool_name, pending.call_id, result)
 
         try:
-            response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+            response = await self._llm_chat(self.messages, tools=self.tools.get_definitions())
             if response.content:
                 self.state = AssistantState.SPEAKING
                 self.messages.append({"role": "assistant", "content": response.content})

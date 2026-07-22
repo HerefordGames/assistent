@@ -24,6 +24,7 @@ ACTION_DESCRIPTIONS: dict[str, Callable[[dict[str, Any]], str]] = {
     "take_screenshot": lambda _: "Делаю скриншот экрана",
     "web_search": lambda a: f"Ищу в интернете: {a.get('query', '')}",
     "send_email": lambda a: f"Отправляю письмо на {a.get('to', '')}",
+    "check_email_config": lambda _: "Проверяю настройки почты",
     "remember_fact": lambda a: f"Запоминаю: {a.get('content', '')[:80]}",
     "recall_memory": lambda _: "Проверяю память",
     "trigger_self_improvement": lambda _: "Запускаю самоулучшение через Cursor",
@@ -67,6 +68,8 @@ class Narrator:
                 )
             if tool_name == "trigger_self_improvement" and "message" in result:
                 return str(result["message"])[:200]
+            if tool_name == "check_email_config" and "message" in result:
+                return str(result["message"])
         return "Готово"
 
     async def announce(self, text: str) -> None:

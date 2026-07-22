@@ -56,6 +56,7 @@ class AppConfig:
         assistant = self.yaml.get("assistant", {})
         self.assistant_name: str = assistant.get("name", "Ассистент")
         self.language: str = assistant.get("language", "ru")
+        self.announce_listening: bool = assistant.get("announce_listening", False)
 
         safety = self.yaml.get("safety", {})
         self.require_confirmation: bool = safety.get("require_confirmation", True)
