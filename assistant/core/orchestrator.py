@@ -13,6 +13,7 @@ from assistant.learning.reflection import is_stop_command
 from assistant.learning.service import LearningService
 from assistant.llm.base import SYSTEM_PROMPT, LLMClient
 from assistant.llm.factory import create_llm_client
+from assistant.llm.fallback_client import FallbackLLMClient
 from assistant.narrator import Narrator
 from assistant.tools.registry import ToolRegistry
 from assistant.voice.listener import EvolveHotkey, VoiceListener
@@ -75,12 +76,15 @@ class Orchestrator:
             hotkey=config.hotkey,
             silence_duration=config.silence_duration,
             max_record_seconds=config.max_record_seconds,
+            on_interrupt=self._on_voice_interrupt,
         )
         self.evolve_hotkey = EvolveHotkey(config.evolve_hotkey)
 
         self._running = False
         self._pending: PendingAction | None = None
         self._max_history = 30
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._fallback_announced = False
 
     def _trim_messages(self) -> None:
         if len(self.messages) <= self._max_history:
@@ -88,8 +92,30 @@ class Orchestrator:
         system = self.messages[0]
         self.messages = [system, *self.messages[-(self._max_history - 1) :]]
 
+    def _current_llm_provider(self) -> str:
+        if isinstance(self.llm, FallbackLLMClient):
+            return self.llm.active_provider
+        return self.llm_provider
+
+    def _uses_openai_tool_format(self) -> bool:
+        return self._current_llm_provider() in {"openai", "deepseek"}
+
+    def _on_voice_interrupt(self) -> None:
+        if self.state != AssistantState.SPEAKING or self._loop is None:
+            return
+        self._loop.call_soon_threadsafe(
+            lambda: asyncio.create_task(self.tts.stop())
+        )
+
+    async def _handle_stop(self) -> None:
+        self._pending = None
+        self.state = AssistantState.IDLE
+        self.listener.interrupt()
+        await self.tts.stop()
+
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
+        self._loop = loop
         self.listener.start(loop)
         self.evolve_hotkey.start(loop)
         self._running = True
@@ -170,6 +196,11 @@ class Orchestrator:
             )
             return
 
+        if is_stop_command(text):
+            await self._handle_stop()
+            await self.narrator.announce("Остановлено")
+            return
+
         if awaiting_confirmation:
             await self._process_confirmation_text(text)
             return
@@ -180,13 +211,21 @@ class Orchestrator:
         self.state = AssistantState.LISTENING
         await self.narrator.announce("Слушаю")
 
+    async def _maybe_announce_fallback(self) -> None:
+        if self._fallback_announced or not isinstance(self.llm, FallbackLLMClient):
+            return
+        if self.llm.active_provider == self.llm_provider:
+            return
+        self._fallback_announced = True
+        await self.narrator.announce(
+            "Ollama недоступна. Переключился на облачную модель."
+        )
+
     async def _process_user_text(self, text: str) -> None:
         logger.info("User said: %s", text)
 
         if is_stop_command(text):
-            self._pending = None
-            self.state = AssistantState.IDLE
-            await self.tts.stop()
+            await self._handle_stop()
             await self.narrator.announce("Остановлено")
             return
 
@@ -205,13 +244,14 @@ class Orchestrator:
 
         try:
             response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+            await self._maybe_announce_fallback()
 
             while response.tool_calls:
                 assistant_msg: dict[str, Any] = {
                     "role": "assistant",
                     "content": response.content or "",
                 }
-                if self.llm_provider in {"openai", "deepseek"}:
+                if self._uses_openai_tool_format():
                     assistant_msg["tool_calls"] = [
                         {
                             "id": call.id,
@@ -291,7 +331,7 @@ class Orchestrator:
 
     def _append_tool_result(self, tool_name: str, call_id: str, result: dict[str, Any]) -> None:
         content = self.tools.serialize_result(result)
-        if self.llm_provider in {"openai", "deepseek"}:
+        if self._uses_openai_tool_format():
             self.messages.append(
                 {"role": "tool", "tool_call_id": call_id, "content": content}
             )
@@ -299,6 +339,11 @@ class Orchestrator:
             self.messages.append({"role": "tool", "content": content})
 
     async def _process_confirmation_text(self, text: str) -> None:
+        if is_stop_command(text):
+            await self._handle_stop()
+            await self.narrator.announce("Остановлено")
+            return
+
         if self.narrator.is_denial(text):
             self._pending = None
             self.state = AssistantState.IDLE

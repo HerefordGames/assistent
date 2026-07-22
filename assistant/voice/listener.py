@@ -33,16 +33,18 @@ class VoiceListener:
         silence_duration: float = 1.5,
         max_record_seconds: float = 30.0,
         on_toggle: Callable[[bool], None] | None = None,
+        on_interrupt: Callable[[], None] | None = None,
     ) -> None:
         self.hotkey = hotkey
         self.silence_duration = silence_duration
         self.max_record_seconds = max_record_seconds
         self.on_toggle = on_toggle
+        self.on_interrupt = on_interrupt
 
         self._listening = False
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
-        self._record_event = asyncio.Event()
+        self._record_event: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
@@ -51,6 +53,7 @@ class VoiceListener:
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+        self._record_event = asyncio.Event()
         keyboard.add_hotkey(self.hotkey, self._on_hotkey, suppress=False)
         logger.info("Hotkey registered: %s", self.hotkey)
 
@@ -61,7 +64,7 @@ class VoiceListener:
 
     def interrupt(self) -> None:
         self._cancel_event.set()
-        if self._loop is not None:
+        if self._loop is not None and self._record_event is not None:
             self._loop.call_soon_threadsafe(self._record_event.set)
 
     def _on_hotkey(self) -> None:
@@ -70,13 +73,18 @@ class VoiceListener:
 
         if self._listening:
             self._cancel_event.set()
+            if self.on_interrupt:
+                self.on_interrupt()
         else:
-            self._loop.call_soon_threadsafe(self._record_event.set)
+            if self._record_event is not None:
+                self._loop.call_soon_threadsafe(self._record_event.set)
 
     async def wait_for_recording(
         self,
         on_listen_start: Callable[[], Awaitable[None]] | None = None,
     ) -> RecordingResult:
+        if self._record_event is None:
+            raise RuntimeError("VoiceListener.start() must be called first")
         await self._record_event.wait()
         self._record_event.clear()
         self._cancel_event.clear()
@@ -139,11 +147,12 @@ class EvolveHotkey:
 
     def __init__(self, hotkey: str) -> None:
         self.hotkey = hotkey
-        self._event = asyncio.Event()
+        self._event: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+        self._event = asyncio.Event()
         keyboard.add_hotkey(self.hotkey, self._on_hotkey, suppress=False)
         logger.info("Evolve hotkey registered: %s", self.hotkey)
 
@@ -152,13 +161,15 @@ class EvolveHotkey:
             keyboard.remove_hotkey(self.hotkey)
         except (KeyError, ValueError):
             pass
-        if self._loop is not None:
+        if self._loop is not None and self._event is not None:
             self._loop.call_soon_threadsafe(self._event.set)
 
     def _on_hotkey(self) -> None:
-        if self._loop is not None:
+        if self._loop is not None and self._event is not None:
             self._loop.call_soon_threadsafe(self._event.set)
 
     async def wait_trigger(self) -> None:
+        if self._event is None:
+            raise RuntimeError("EvolveHotkey.start() must be called first")
         await self._event.wait()
         self._event.clear()

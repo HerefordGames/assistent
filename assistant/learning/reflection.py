@@ -59,6 +59,7 @@ RECALL_PHRASES = (
 
 STOP_PHRASES = (
     "стоп",
+    "stop",
     "остановись",
     "замолчи",
     "хватит",
@@ -67,11 +68,24 @@ STOP_PHRASES = (
     "заткнись",
     "перестань",
     "тише",
+    "надоел",
+    "заебал",
+    "бесишь",
+    "отмена",
+    "отмени",
+    "cancel",
 )
 
 
 def normalize(text: str) -> str:
-    return text.lower().strip()
+    cleaned = text.lower().strip()
+    cleaned = cleaned.strip("!.?…,;:-—\"'«»")
+    return " ".join(cleaned.split())
+
+
+def normalize_voice_text(text: str) -> str:
+    """Normalize STT output for intent matching."""
+    return normalize(text)
 
 
 def contains_phrase(text: str, phrases: tuple[str, ...]) -> bool:
@@ -100,10 +114,15 @@ def is_recall_command(text: str) -> bool:
 
 
 def is_stop_command(text: str) -> bool:
-    normalized = normalize(text).strip("!.? ")
+    normalized = normalize_voice_text(text)
+    if not normalized:
+        return False
     if normalized in STOP_PHRASES:
         return True
-    return contains_phrase(text, STOP_PHRASES)
+    words = normalized.split()
+    if len(words) <= 2 and any(word in STOP_PHRASES for word in words):
+        return True
+    return contains_phrase(normalized, STOP_PHRASES)
 
 
 def extract_remember_content(text: str) -> str:
