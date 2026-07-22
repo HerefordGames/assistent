@@ -13,8 +13,10 @@ from assistant.learning.reflection import is_frustration_command, is_stop_comman
 from assistant.learning.service import LearningService
 from assistant.llm.base import SYSTEM_PROMPT, LLMResponse
 from assistant.llm.factory import create_llm_client
-from assistant.llm.openai_compatible_client import OpenAICompatibleClient
+from assistant.llm.fallback_client import FallbackLLMClient
 from assistant.narrator import Narrator
+from assistant.tools.macros import run_macro
+from assistant.tools.reminders import ReminderScheduler
 from assistant.tools.registry import ToolRegistry
 from assistant.voice.listener import EvolveHotkey, VoiceListener
 from assistant.voice.stt import SpeechToText
@@ -83,10 +85,11 @@ class Orchestrator:
             max_record_seconds=config.max_record_seconds,
         )
         self.evolve_hotkey = EvolveHotkey(config.evolve_hotkey)
+        self.reminders = ReminderScheduler(self.learning.memory, self.narrator.announce)
 
         self._running = False
         self._pending: PendingAction | None = None
-        self._max_history = 30
+        self._max_history = 40
         self._quiet_listen = False
         self._llm_fallback_attempted = False
 
@@ -103,6 +106,7 @@ class Orchestrator:
         self._running = True
 
         evolve_task = asyncio.create_task(self._evolve_hotkey_loop())
+        self.reminders.start()
 
         await self.narrator.announce(
             f"{self.config.assistant_name} готов. "
@@ -118,6 +122,7 @@ class Orchestrator:
                     await self.narrator.announce("Произошла ошибка. Попробуйте ещё раз.")
                     self.state = AssistantState.IDLE
         finally:
+            await self.reminders.stop()
             evolve_task.cancel()
             try:
                 await evolve_task
@@ -127,6 +132,7 @@ class Orchestrator:
     async def stop(self) -> None:
         self._running = False
         self._pending = None
+        await self.reminders.stop()
         self.listener.interrupt()
         self.evolve_hotkey.stop()
         self.listener.stop()
@@ -194,6 +200,7 @@ class Orchestrator:
 
     async def _on_listen_start(self) -> None:
         self.state = AssistantState.LISTENING
+        await self.tts.stop()
         if not self._quiet_listen:
             await self.narrator.announce("Слушаю")
         self._quiet_listen = False
@@ -227,6 +234,11 @@ class Orchestrator:
             await self._handle_frustration(text)
             return
 
+        if learning_reply and learning_reply.startswith("__run_macro__:"):
+            name = learning_reply.split(":", 1)[1]
+            await self._run_macro_by_name(name)
+            return
+
         if learning_reply:
             self.learning.start_interaction(text)
             self.state = AssistantState.SPEAKING
@@ -241,6 +253,15 @@ class Orchestrator:
 
         try:
             response = await self._chat_with_fallback()
+            if (
+                isinstance(self.llm, FallbackLLMClient)
+                and self.llm.switched
+                and not self._llm_fallback_attempted
+            ):
+                self._llm_fallback_attempted = True
+                self.llm_provider = self.llm.active_name
+                self.learning.set_llm(self.llm, self.llm_provider)
+                await self.narrator.announce("Переключился на запасную модель из-за ошибки видеокарты.")
 
             while response.tool_calls:
                 assistant_msg: dict[str, Any] = {
@@ -289,6 +310,9 @@ class Orchestrator:
                 self.messages.append({"role": "assistant", "content": response.content})
                 self.learning.finish_interaction(response.content)
                 await self.narrator.announce(response.content)
+                habit = self.learning.maybe_habit_suggestion(text)
+                if habit:
+                    await self.narrator.announce(habit)
             else:
                 self.learning.finish_interaction()
 
@@ -305,32 +329,42 @@ class Orchestrator:
         self.state = AssistantState.IDLE
 
     async def _chat_with_fallback(self) -> LLMResponse:
-        try:
-            return await self.llm.chat(self.messages, tools=self.tools.get_definitions())
-        except Exception as exc:
-            if self._llm_fallback_attempted or not self._is_gpu_llm_error(exc):
-                raise
-            if not self.config.deepseek_api_key:
-                raise
-            logger.warning("LLM GPU error, falling back to DeepSeek API")
-            self._llm_fallback_attempted = True
-            self.llm = OpenAICompatibleClient(
-                api_key=self.config.deepseek_api_key,
-                model=self.config.deepseek_model,
-                base_url=self.config.deepseek_base_url,
-            )
-            self.llm_provider = "deepseek"
-            self.learning.set_llm(self.llm, self.llm_provider)
-            await self.narrator.announce("Переключаюсь на DeepSeek из-за ошибки видеокарты.")
-            return await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+        return await self.llm.chat(self.messages, tools=self.tools.get_definitions())
 
-    @staticmethod
-    def _is_gpu_llm_error(exc: Exception) -> bool:
-        text = str(exc).lower()
-        return any(
-            token in text
-            for token in ("cuda", "ptx", "llama-server", "cublas", "gpu")
-        )
+    async def _run_macro_by_name(self, name: str) -> None:
+        self.learning.start_interaction(f"запусти навык {name}")
+        result = await run_macro(name)
+        if not result.get("success"):
+            msg = result.get("error", "Не удалось запустить навык")
+            self.learning.finish_interaction(msg, success=False, error=msg)
+            await self.narrator.announce(msg)
+            self.state = AssistantState.IDLE
+            return
+
+        await self.narrator.announce(result.get("message", f"Запускаю навык {name}"))
+        steps = result.get("steps") or []
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            if step.get("type") == "note" or "tool" not in step:
+                note = step.get("text") or step.get("description") or ""
+                if note:
+                    await self.narrator.announce(str(note)[:200])
+                continue
+            tool_name = str(step.get("tool") or "")
+            arguments = step.get("arguments") or {}
+            if not tool_name:
+                continue
+            if self.tools.is_destructive(tool_name):
+                await self.narrator.announce(
+                    f"Навык хочет выполнить {tool_name}. Пропускаю опасный шаг без подтверждения."
+                )
+                continue
+            await self._execute_tool(tool_name, arguments)
+
+        self.learning.finish_interaction(f"Навык {name} выполнен")
+        await self.narrator.announce("Навык выполнен.")
+        self.state = AssistantState.IDLE
 
     @staticmethod
     def _friendly_llm_error(exc: Exception) -> str:
@@ -345,6 +379,10 @@ class Orchestrator:
         return "Не удалось обработать запрос. Попробуйте ещё раз."
 
     async def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "run_macro":
+            macro_name = str(arguments.get("name") or "")
+            await self._run_macro_by_name(macro_name)
+            return {"success": True, "message": f"Навык {macro_name} выполнен"}
         result = await self.narrator.execute_with_voice(
             name,
             arguments,

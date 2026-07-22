@@ -21,6 +21,8 @@ safety:
     - delete_directory
     - run_shell
     - send_email
+    - click_screen
+    - delete_macro
 
 learning:
   enabled: true

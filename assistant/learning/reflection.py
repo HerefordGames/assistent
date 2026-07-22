@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from assistant.config import PROJECT_ROOT
 from assistant.learning.memory import LearningMemory
+
+ROADMAP_PATH = PROJECT_ROOT / "data" / "evolution_roadmap.md"
+ROADMAP_MAX_CHARS = 6000
 
 CORRECTION_PHRASES = (
     "нет, не так",
@@ -57,6 +61,13 @@ RECALL_PHRASES = (
     "твоя память",
 )
 
+FORGET_PHRASES = (
+    "забудь это",
+    "забудь",
+    "удали из памяти",
+    "удали память",
+)
+
 STOP_PHRASES = (
     "стоп",
     "остановись",
@@ -93,7 +104,18 @@ EMAIL_CAPABILITY_PHRASES = (
 
 
 def normalize(text: str) -> str:
-    return text.lower().strip()
+    cleaned = (
+        text.lower()
+        .strip()
+        .replace(",", " ")
+        .replace("«", "")
+        .replace("»", "")
+        .replace("ё", "е")
+    )
+    # Whisper часто слышит «нет» как «нот»
+    tokens = cleaned.split()
+    fixed = ["нет" if t in {"нот", "net"} else t for t in tokens]
+    return " ".join(fixed)
 
 
 def contains_phrase(text: str, phrases: tuple[str, ...]) -> bool:
@@ -107,6 +129,10 @@ def is_correction(text: str) -> bool:
 
 def is_remember_command(text: str) -> bool:
     return contains_phrase(text, REMEMBER_PHRASES)
+
+
+def is_forget_command(text: str) -> bool:
+    return contains_phrase(text, FORGET_PHRASES)
 
 
 def is_improve_command(text: str) -> bool:
@@ -145,10 +171,22 @@ def extract_remember_content(text: str) -> str:
     for phrase in REMEMBER_PHRASES:
         if phrase in normalized:
             idx = normalized.index(phrase)
+            # map back approximately using original length
             content = text[idx + len(phrase) :].strip(" :,-—.")
             if content:
                 return content
     return text.strip()
+
+
+def extract_forget_content(text: str) -> str:
+    normalized = normalize(text)
+    for phrase in FORGET_PHRASES:
+        if phrase in normalized:
+            idx = normalized.index(phrase)
+            content = text[idx + len(phrase) :].strip(" :,-—.")
+            if content:
+                return content
+    return ""
 
 
 class ReflectionEngine:
@@ -180,6 +218,19 @@ class ReflectionEngine:
         )
         return summary
 
+    def _load_roadmap_excerpt(self) -> str:
+        if not ROADMAP_PATH.exists():
+            return ""
+        try:
+            text = ROADMAP_PATH.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+        if not text:
+            return ""
+        if len(text) > ROADMAP_MAX_CHARS:
+            text = text[:ROADMAP_MAX_CHARS] + "\n\n… (roadmap обрезан)"
+        return text
+
     def build_improvement_brief(self, limit: int = 15) -> str:
         """Compile recent failures and corrections into a prompt for Cursor."""
         stats = self.memory.get_stats()
@@ -188,6 +239,8 @@ class ReflectionEngine:
             "Проанализируй журнал взаимодействий голосового PC-ассистента и внеси улучшения в код.",
             "Проект: Python voice assistant (assistant/core/orchestrator.py, assistant/tools/, config.yaml).",
             "Минимальные, сфокусированные правки. Сохраняй существующие соглашения.",
+            "Один прогон = одна тема. Следуй data/evolution_roadmap.md (циклы A→F).",
+            "Сначала критичные баги, затем текущий цикл roadmap, затем запросы пользователя.",
             "",
             "## Статистика",
             f"- Диалогов: {stats.get('interactions', 0)}",
@@ -198,6 +251,12 @@ class ReflectionEngine:
             f"- Прошлых улучшений: {stats.get('improvements', 0)}",
             "",
         ]
+
+        roadmap = self._load_roadmap_excerpt()
+        if roadmap:
+            parts.append("## Дорожная карта саморазвития (evolution_roadmap.md)")
+            parts.append(roadmap)
+            parts.append("")
 
         failures = self.memory.get_failed_tools(limit)
         if failures:
@@ -240,15 +299,16 @@ class ReflectionEngine:
                     parts.append(f"  Ошибка: {item.error}")
             parts.append("")
 
-        if len(parts) <= 4:
+        if len(parts) <= 6:
             parts.append(
-                "Явных проблем мало. Предложи улучшения: новые инструменты, "
-                "лучший диалог, голосовой UX, интеграции."
+                "Явных проблем мало. Возьми следующий незакрытый цикл из roadmap "
+                "(A→F) и реализуй его точечно."
             )
 
         parts.append(
-            "Внеси конкретные изменения в код. Не редактируй plan-файлы. "
-            "Добавляй новые возможности, а не только исправляй баги. "
-            "Проверь синтаксис после правок."
+            "Внеси конкретные изменения в код. "
+            "Можно отметить выполненный цикл в секции «Прогресс» файла "
+            "data/evolution_roadmap.md — не переписывай весь roadmap. "
+            "Не редактируй прочие plan-файлы. Проверь синтаксис после правок."
         )
         return "\n".join(parts)

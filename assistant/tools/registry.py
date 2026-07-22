@@ -4,7 +4,18 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from assistant.tools import apps, email, filesystem, input_control, screen, shell
+from assistant.tools import (
+    apps,
+    clipboard,
+    email,
+    filesystem,
+    input_control,
+    macros,
+    reminders,
+    screen,
+    shell,
+    windows_ui,
+)
 from assistant.learning import tools as learning_tools
 
 ToolHandler = Callable[..., Awaitable[dict[str, Any]]]
@@ -172,43 +183,161 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["to", "body"],
         },
     },
+    {
+        "name": "create_reminder",
+        "description": "Создать голосовое напоминание через N минут",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "message": {"type": "string"},
+                "minutes": {"type": "integer", "default": 5},
+            },
+            "required": ["message"],
+        },
+    },
+    {
+        "name": "list_reminders",
+        "description": "Показать активные напоминания",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "cancel_reminder",
+        "description": "Отменить напоминание по id",
+        "parameters": {
+            "type": "object",
+            "properties": {"reminder_id": {"type": "integer"}},
+            "required": ["reminder_id"],
+        },
+    },
+    {
+        "name": "get_active_window",
+        "description": "Узнать заголовок активного окна",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "list_windows",
+        "description": "Список открытых окон",
+        "parameters": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 20}},
+        },
+    },
+    {
+        "name": "focus_window",
+        "description": "Переключить фокус на окно по части заголовка",
+        "parameters": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "click_screen",
+        "description": "Клик мышью по координатам экрана",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "button": {"type": "string", "default": "left"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "name": "get_clipboard",
+        "description": "Прочитать текст из буфера обмена",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_clipboard",
+        "description": "Записать текст в буфер обмена",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "save_macro",
+        "description": "Сохранить голосовой навык (макрос) по имени",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Шаги: [{tool, arguments}] или [{type:note,text}]",
+                },
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "list_macros",
+        "description": "Список сохранённых навыков",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "run_macro",
+        "description": "Запустить сохранённый навык по имени",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "delete_macro",
+        "description": "Удалить навык по имени",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "forget_fact",
+        "description": "Забыть сохранённые факты, содержащие указанный текст",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
 ]
 
 LEARNING_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "remember_fact",
-        "description": "Запомнить факт, предпочтение или инструкцию пользователя для будущих диалогов",
+        "description": "Запомнить факт, предпочтение или инструкцию пользователя",
         "parameters": {
             "type": "object",
             "properties": {
-                "content": {"type": "string", "description": "Что запомнить"},
-                "category": {
-                    "type": "string",
-                    "description": "Категория: note, preference, lesson",
-                    "default": "note",
-                },
+                "content": {"type": "string"},
+                "category": {"type": "string", "default": "note"},
             },
             "required": ["content"],
         },
     },
     {
         "name": "recall_memory",
-        "description": "Показать сохранённые факты и память ассистента",
+        "description": "Показать сохранённые факты",
         "parameters": {
             "type": "object",
-            "properties": {
-                "limit": {"type": "integer", "description": "Сколько записей показать", "default": 10},
-            },
+            "properties": {"limit": {"type": "integer", "default": 10}},
         },
     },
     {
         "name": "trigger_self_improvement",
-        "description": "Запустить самоулучшение: анализ журнала и правки кода через Cursor",
+        "description": "Запустить самоулучшение через Cursor",
         "parameters": {"type": "object", "properties": {}},
     },
     {
         "name": "learning_stats",
-        "description": "Статистика самообучения: взаимодействия, ошибки, память",
+        "description": "Статистика самообучения",
         "parameters": {"type": "object", "properties": {}},
     },
 ]
@@ -230,6 +359,20 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "web_search": screen.web_search,
     "send_email": email.send_email,
     "check_email_config": email.check_email_config,
+    "create_reminder": reminders.create_reminder,
+    "list_reminders": reminders.list_reminders,
+    "cancel_reminder": reminders.cancel_reminder,
+    "get_active_window": windows_ui.get_active_window,
+    "list_windows": windows_ui.list_windows,
+    "focus_window": windows_ui.focus_window,
+    "click_screen": windows_ui.click_screen,
+    "get_clipboard": clipboard.get_clipboard,
+    "set_clipboard": clipboard.set_clipboard,
+    "save_macro": macros.save_macro,
+    "list_macros": macros.list_macros,
+    "run_macro": macros.run_macro,
+    "delete_macro": macros.delete_macro,
+    "forget_fact": learning_tools.forget_fact,
 }
 
 LEARNING_TOOL_HANDLERS: dict[str, ToolHandler] = {

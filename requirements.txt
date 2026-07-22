@@ -5,6 +5,8 @@ numpy
 keyboard
 pyautogui
 pywinauto
+PyGetWindow
+pyperclip
 psutil
 openai
 ollama
@@ -15,3 +17,4 @@ pygame
 pytesseract
 Pillow
 cursor-sdk
+pywin32

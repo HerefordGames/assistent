@@ -13,10 +13,12 @@ from assistant.learning.evolution import EvolutionPlanner
 from assistant.learning.memory import LearningMemory
 from assistant.learning.reflection import (
     ReflectionEngine,
+    extract_forget_content,
     extract_remember_content,
     is_correction,
     is_email_capability_request,
     is_feature_request,
+    is_forget_command,
     is_frustration_command,
     is_improve_command,
     is_recall_command,
@@ -24,6 +26,11 @@ from assistant.learning.reflection import (
 )
 from assistant.learning.local_evolver import LocalCodeEvolver
 from assistant.llm.base import LLMClient
+from assistant.tools import email as email_tools
+from assistant.tools import macros as macro_tools
+from assistant.tools import reminders as reminder_tools
+from assistant.tools.macros import parse_list_macros, parse_run_macro, parse_save_macro
+from assistant.tools.reminders import parse_reminder_command
 
 logger = logging.getLogger(__name__)
 
@@ -156,12 +163,46 @@ class LearningService:
             self.memory.add_memory(content, category="user_note")
             return f"Запомнил: {content}"
 
+        if is_forget_command(text):
+            query = extract_forget_content(text)
+            if not query:
+                return "Что забыть? Скажите: забудь и ключевые слова."
+            deleted = self.memory.delete_memory(query)
+            if deleted <= 0:
+                return f"В памяти ничего не нашёл по «{query}»."
+            return f"Забыл записей: {deleted}."
+
         if is_recall_command(text):
             memories = self.memory.get_memories(limit=10)
             if not memories:
                 return "Пока ничего не запомнил."
             lines = [f"{i + 1}. {m.content}" for i, m in enumerate(reversed(memories))]
             return "Я запомнил: " + "; ".join(lines)
+
+        reminder = parse_reminder_command(text)
+        if reminder:
+            result = await reminder_tools.create_reminder(
+                reminder["message"],
+                reminder["minutes"],
+            )
+            return result.get("message", "Напоминание создано.")
+
+        save_macro = parse_save_macro(text)
+        if save_macro:
+            result = await macro_tools.save_macro(
+                save_macro["name"],
+                description=save_macro["description"],
+                steps=[{"type": "note", "text": save_macro["description"]}],
+            )
+            return result.get("message", "Навык сохранён.")
+
+        run_name = parse_run_macro(text)
+        if run_name:
+            return f"__run_macro__:{run_name}"
+
+        if parse_list_macros(text):
+            result = await macro_tools.list_macros()
+            return result.get("message", "Навыков нет.")
 
         if is_improve_command(text):
             result = await self._run_evolution(manual=True)
@@ -171,10 +212,15 @@ class LearningService:
             self.memory.log_feature_request(text)
             logger.info("Logged feature request: %s", text)
             if is_email_capability_request(text):
+                status = email_tools.email_config_status()
+                if status.get("configured"):
+                    return (
+                        "Отправка email уже доступна и настроена. "
+                        "Скажите: отправь письмо на адрес с темой и текстом."
+                    )
                 return (
-                    "Отправка email уже доступна. "
-                    "Скажите «отправь письмо на адрес@example.com с темой ... и текстом ...». "
-                    "Для Яндекса укажите SMTP_USER и SMTP_PASSWORD в .env."
+                    "Отправка email уже есть в коде, но SMTP не настроен. "
+                    "Укажите SMTP_USER и SMTP_PASSWORD в .env (для Яндекса — пароль приложения)."
                 )
             return (
                 "Запрос сохранён. "
@@ -212,6 +258,27 @@ class LearningService:
             return {"success": False, "error": "Самообучение отключено"}
         mem_id = self.memory.add_memory(content, category)
         return {"success": True, "id": mem_id, "message": f"Запомнил: {content}"}
+
+    def maybe_habit_suggestion(self, text: str) -> str | None:
+        """Non-blocking hint when the same phrase repeats often."""
+        if not self.enabled:
+            return None
+        similar = self.memory.count_similar_interactions(text)
+        if similar >= 3 and len(text.strip()) > 8:
+            preview = text.strip()[:80]
+            return (
+                f"Кстати, вы часто говорите похожее. "
+                f"Могу запомнить как привычку — скажите: запомни это: {preview}"
+            )
+        return None
+
+    def forget(self, query: str) -> dict[str, Any]:
+        if not self.enabled:
+            return {"success": False, "error": "Самообучение отключено"}
+        deleted = self.memory.delete_memory(query)
+        if deleted <= 0:
+            return {"success": False, "error": f"Ничего не нашёл по «{query}»"}
+        return {"success": True, "deleted": deleted, "message": f"Забыл записей: {deleted}"}
 
     def recall(self, limit: int = 10) -> dict[str, Any]:
         if not self.enabled:
@@ -506,6 +573,13 @@ class LearningService:
             parts.append(
                 "Пользователь просил добавить:\n" + "\n".join(feat_lines)
                 + "\nДля реализации предложи trigger_self_improvement или hotkey саморазвития."
+            )
+
+        roadmap_path = PROJECT_ROOT / "data" / "evolution_roadmap.md"
+        if roadmap_path.exists():
+            parts.append(
+                "Есть дорожная карта саморазвития (data/evolution_roadmap.md): "
+                "циклы A–F. При запросе «развивайся» следуй текущему приоритету roadmap."
             )
 
         if not parts:
