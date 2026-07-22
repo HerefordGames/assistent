@@ -59,6 +59,7 @@ class CursorImprovementClient:
         thinking_model: str = "composer-2.5",
         two_phase_evolution: bool = True,
         plan_timeout_seconds: int = 600,
+        create_timeout_seconds: int = 180,
     ) -> None:
         self.project_root = project_root
         self.api_key = api_key or os.getenv("CURSOR_API_KEY", "")
@@ -66,6 +67,7 @@ class CursorImprovementClient:
         self.thinking_model = thinking_model or model
         self.two_phase_evolution = two_phase_evolution
         self.plan_timeout_seconds = plan_timeout_seconds
+        self.create_timeout_seconds = create_timeout_seconds
         self.timeout_seconds = timeout_seconds
         self.runtime = runtime
         self.repo_url = normalize_repo_url(repo_url)
@@ -78,6 +80,7 @@ class CursorImprovementClient:
             api_key=self.api_key,
             model=self.model,
             timeout_seconds=self.timeout_seconds,
+            create_timeout_seconds=self.create_timeout_seconds,
         )
 
     @property
@@ -128,7 +131,9 @@ class CursorImprovementClient:
             analysis_prompt,
             mode="plan",
             model=self.thinking_model,
-            model_params=[{"id": "fast", "value": "false"}],
+            repo_url=self.repo_url,
+            starting_ref=self.starting_ref,
+            auto_create_pr=False,
             timeout_seconds=self.plan_timeout_seconds,
         )
         if cloud.success and cloud.result_text:

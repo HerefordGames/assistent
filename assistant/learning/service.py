@@ -47,6 +47,7 @@ class LearningService:
         cursor_thinking_model: str = "composer-2.5",
         cursor_two_phase_evolution: bool = True,
         cursor_plan_timeout_seconds: int = 600,
+        cursor_create_timeout_seconds: int = 180,
         evolve_hotkey: str = "ctrl+alt+e",
         evolution_mode: str = "auto",
         llm: LLMClient | None = None,
@@ -83,6 +84,7 @@ class LearningService:
             thinking_model=cursor_thinking_model,
             two_phase_evolution=cursor_two_phase_evolution,
             plan_timeout_seconds=cursor_plan_timeout_seconds,
+            create_timeout_seconds=cursor_create_timeout_seconds,
         )
         self.cursor_enabled = cursor_enabled
 
@@ -317,17 +319,10 @@ class LearningService:
             if use_cursor:
                 await self._notify("Применяю улучшения в коде через Cursor.")
                 logger.info("Trying Cursor self-evolution")
-                if evolution_plan and self.cursor.two_phase_evolution:
-                    run_result = await asyncio.to_thread(
-                        self.cursor.run_self_evolution,
-                        journal_brief,
-                        evolution_plan,
-                    )
-                else:
-                    run_result = await asyncio.to_thread(
-                        self.cursor.run_self_evolution,
-                        journal_brief,
-                    )
+                run_result = await asyncio.to_thread(
+                    self.cursor.run_improvement,
+                    cursor_prompt,
+                )
                 if run_result.success:
                     if run_result.via == "cloud" and self.cursor.repo_url:
                         return self._finish_cloud_repo(improvement_id, run_result)

@@ -101,6 +101,9 @@ class AppConfig:
         self.learning_cursor_plan_timeout: int = int(
             cursor_cfg.get("plan_timeout_seconds", 600)
         )
+        self.learning_cursor_create_timeout: int = int(
+            cursor_cfg.get("create_timeout_seconds", 180)
+        )
 
     @property
     def llm_provider(self) -> str:

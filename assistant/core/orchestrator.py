@@ -50,6 +50,7 @@ class Orchestrator:
             cursor_thinking_model=config.learning_cursor_thinking_model,
             cursor_two_phase_evolution=config.learning_cursor_two_phase,
             cursor_plan_timeout_seconds=config.learning_cursor_plan_timeout,
+            cursor_create_timeout_seconds=config.learning_cursor_create_timeout,
             evolve_hotkey=config.evolve_hotkey,
             evolution_mode=config.learning_evolution_mode,
         )

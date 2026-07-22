@@ -36,6 +36,7 @@ learning:
     thinking_model: composer-2.5
     two_phase_evolution: true
     plan_timeout_seconds: 600
+    create_timeout_seconds: 180
     runtime: auto
     repo_url: https://github.com/HerefordGames/assistent
     starting_ref: main

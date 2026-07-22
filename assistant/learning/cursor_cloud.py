@@ -73,11 +73,15 @@ class CursorCloudClient:
         model: str = "composer-2.5",
         timeout_seconds: int = 900,
         poll_interval_seconds: float = 5.0,
+        create_timeout_seconds: int = 180,
+        request_timeout_seconds: int = 90,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
+        self.create_timeout_seconds = create_timeout_seconds
+        self.request_timeout_seconds = request_timeout_seconds
 
     @property
     def is_configured(self) -> bool:
@@ -132,6 +136,28 @@ class CursorCloudClient:
         deadline_seconds = timeout_seconds or self.timeout_seconds
         return self._execute_run(body, deadline_seconds=deadline_seconds)
 
+    def _create_agent(self, body: dict[str, Any]) -> dict[str, Any]:
+        last_error: Exception | None = None
+        for attempt in (1, 2):
+            try:
+                return self._request(
+                    "POST",
+                    "/agents",
+                    body,
+                    timeout_seconds=self.create_timeout_seconds,
+                )
+            except (TimeoutError, RuntimeError) as exc:
+                last_error = exc
+                if attempt == 1 and "timed out" in str(exc).lower():
+                    logger.warning(
+                        "Cursor create timed out (attempt %s), retrying...",
+                        attempt,
+                    )
+                    time.sleep(3)
+                    continue
+                raise
+        raise last_error or RuntimeError("Cursor create failed")
+
     def _execute_run(
         self,
         body: dict[str, Any],
@@ -139,16 +165,22 @@ class CursorCloudClient:
         deadline_seconds: int,
     ) -> CloudRunResult:
         try:
-            created = self._request("POST", "/agents", body)
+            created = self._create_agent(body)
         except Exception as exc:
             logger.exception("Cursor cloud create failed")
+            error = str(exc)
+            if "timed out" in error.lower():
+                error = (
+                    "Cursor Cloud не ответил вовремя при запуске агента. "
+                    "Повторите позже или увеличьте create_timeout_seconds в config.yaml."
+                )
             return CloudRunResult(
                 success=False,
                 status="startup_error",
                 agent_id=None,
                 run_id=None,
                 result_text="",
-                error=str(exc),
+                error=error,
             )
 
         agent = created.get("agent") or {}
@@ -183,7 +215,11 @@ class CursorCloudClient:
 
         while time.monotonic() < deadline:
             try:
-                run_data = self._request("GET", f"/agents/{agent_id}/runs/{run_id}")
+                run_data = self._request(
+                    "GET",
+                    f"/agents/{agent_id}/runs/{run_id}",
+                    timeout_seconds=self.request_timeout_seconds,
+                )
             except Exception as exc:
                 logger.warning("Cursor cloud poll failed: %s", exc)
                 time.sleep(self.poll_interval_seconds)
@@ -235,7 +271,14 @@ class CursorCloudClient:
             error=f"Cursor cloud timeout ({deadline_seconds}s)",
         )
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout_seconds: int | None = None,
+    ) -> dict[str, Any]:
         url = f"{API_BASE}{path}"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -244,14 +287,20 @@ class CursorCloudClient:
         }
         payload = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(url, data=payload, headers=headers, method=method)
+        timeout = timeout_seconds or self.request_timeout_seconds
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw = response.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"Cursor API {exc.code}: {detail[:500]}") from exc
         except urllib.error.URLError as exc:
+            reason = str(exc.reason)
+            if "timed out" in reason.lower():
+                raise TimeoutError(f"Cursor API timeout ({timeout}s): {reason}") from exc
             raise RuntimeError(f"Cursor API network error: {exc}") from exc
+        except TimeoutError:
+            raise TimeoutError(f"Cursor API timeout ({timeout}s)") from None
 
         if not raw.strip():
             return {}
