@@ -148,6 +148,16 @@ class LearningService:
         if is_feature_request(text):
             self.memory.log_feature_request(text)
             logger.info("Logged feature request: %s", text)
+            lowered = text.lower()
+            if any(
+                marker in lowered
+                for marker in ("email", "e-mail", "почт", "письм", "mail")
+            ):
+                return (
+                    "Отправка email уже доступна. "
+                    "Скажите «отправь письмо на …» или настройте SMTP_USER и SMTP_PASSWORD в .env. "
+                    "Можно проверить настройку командой «проверь почту»."
+                )
             return (
                 "Запрос сохранён. "
                 f"Нажмите {self.evolve_hotkey} или скажите «развивайся», "

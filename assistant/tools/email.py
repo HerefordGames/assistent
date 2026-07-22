@@ -76,6 +76,28 @@ def _send_sync(
     }
 
 
+async def check_email_config() -> dict[str, Any]:
+    settings = _smtp_settings()
+    user = settings["user"]
+    password = settings["password"]
+    configured = bool(user and password)
+    return {
+        "success": True,
+        "configured": configured,
+        "user": user if configured else "",
+        "host": settings["host"],
+        "port": settings["port"],
+        "message": (
+            f"Почта настроена для {user} через {settings['host']}"
+            if configured
+            else (
+                "Почта не настроена. Добавьте SMTP_USER и SMTP_PASSWORD в .env "
+                "(для Яндекса — пароль приложения)."
+            )
+        ),
+    }
+
+
 async def send_email(
     to: str,
     subject: str = "",

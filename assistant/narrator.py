@@ -5,6 +5,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from assistant.learning.reflection import normalize_stt
 from assistant.voice.tts import TextToSpeech
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ ACTION_DESCRIPTIONS: dict[str, Callable[[dict[str, Any]], str]] = {
     "take_screenshot": lambda _: "Делаю скриншот экрана",
     "web_search": lambda a: f"Ищу в интернете: {a.get('query', '')}",
     "send_email": lambda a: f"Отправляю письмо на {a.get('to', '')}",
+    "check_email_config": lambda _: "Проверяю настройки почты",
     "remember_fact": lambda a: f"Запоминаю: {a.get('content', '')[:80]}",
     "recall_memory": lambda _: "Проверяю память",
     "trigger_self_improvement": lambda _: "Запускаю самоулучшение через Cursor",
@@ -67,6 +69,10 @@ class Narrator:
                 )
             if tool_name == "trigger_self_improvement" and "message" in result:
                 return str(result["message"])[:200]
+            if tool_name == "check_email_config" and result.get("configured") is not None:
+                if result.get("configured"):
+                    return f"Почта настроена: {result.get('user', '')}"
+                return "Почта не настроена. Укажите SMTP_USER и SMTP_PASSWORD в .env"
         return "Готово"
 
     async def announce(self, text: str) -> None:
@@ -89,12 +95,12 @@ class Narrator:
 
     @staticmethod
     def is_confirmation(text: str) -> bool:
-        normalized = text.lower().strip()
+        normalized = normalize_stt(text).lower().strip()
         yes_words = {"да", "yes", "подтверждаю", "конечно", "верно", "ага", "ок", "окей"}
         return any(word in normalized for word in yes_words)
 
     @staticmethod
     def is_denial(text: str) -> bool:
-        normalized = text.lower().strip()
-        no_words = {"нет", "no", "отмена", "отменить", "не надо", "стоп"}
+        normalized = normalize_stt(text).lower().strip()
+        no_words = {"нет", "no", "отмена", "отменить", "не надо"}
         return any(word in normalized for word in no_words)

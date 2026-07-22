@@ -67,11 +67,35 @@ STOP_PHRASES = (
     "заткнись",
     "перестань",
     "тише",
+    "замолкни",
+    "заткнись уже",
+    "хватит слушать",
+    "перестань слушать",
+    "заебал слушать",
+    "надоел слушать",
+    "отстань от меня",
+    "замолчи уже",
 )
+
+STT_CORRECTIONS: dict[str, str] = {
+    "нот": "нет",
+    "not": "нет",
+    "даа": "да",
+    "стоп.": "стоп",
+}
 
 
 def normalize(text: str) -> str:
     return text.lower().strip()
+
+
+def normalize_stt(text: str) -> str:
+    """Fix common speech-to-text misrecognitions for voice commands."""
+    cleaned = text.strip()
+    key = cleaned.lower().strip("!.? ")
+    if key in STT_CORRECTIONS:
+        return STT_CORRECTIONS[key]
+    return cleaned
 
 
 def contains_phrase(text: str, phrases: tuple[str, ...]) -> bool:
@@ -100,10 +124,18 @@ def is_recall_command(text: str) -> bool:
 
 
 def is_stop_command(text: str) -> bool:
+    text = normalize_stt(text)
     normalized = normalize(text).strip("!.? ")
     if normalized in STOP_PHRASES:
         return True
-    return contains_phrase(text, STOP_PHRASES)
+    if contains_phrase(text, STOP_PHRASES):
+        return True
+    frustration_markers = ("заебал", "надоел", "достал")
+    listen_markers = ("слушать", "слушаешь", "слушаешь меня")
+    lowered = normalized
+    return any(m in lowered for m in frustration_markers) and any(
+        m in lowered for m in listen_markers
+    )
 
 
 def extract_remember_content(text: str) -> str:

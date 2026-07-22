@@ -7,6 +7,7 @@ import sys
 
 from assistant.config import PROJECT_ROOT, get_config
 from assistant.core.orchestrator import Orchestrator
+from assistant.llm.fallback_client import FallbackLLMClient
 from assistant.single_instance import SingleInstanceLock
 
 logging.basicConfig(
@@ -46,6 +47,10 @@ async def main() -> None:
         await orchestrator.narrator.announce(
             f"Провайдер {config.llm_provider} недоступен без API-ключа. "
             f"Работаю через {orchestrator.llm_provider}."
+        )
+    elif isinstance(orchestrator.llm, FallbackLLMClient):
+        await orchestrator.narrator.announce(
+            "Ollama основной провайдер. При сбое видеокарты переключусь на DeepSeek."
         )
     await orchestrator.run()
 

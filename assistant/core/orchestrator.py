@@ -9,10 +9,11 @@ from typing import Any
 from assistant.config import AppConfig
 from assistant.core.state import AssistantState
 from assistant.learning import tools as learning_tools
-from assistant.learning.reflection import is_stop_command
+from assistant.learning.reflection import is_stop_command, normalize_stt
 from assistant.learning.service import LearningService
 from assistant.llm.base import SYSTEM_PROMPT, LLMClient
 from assistant.llm.factory import create_llm_client
+from assistant.llm.fallback_client import FallbackLLMClient
 from assistant.narrator import Narrator
 from assistant.tools.registry import ToolRegistry
 from assistant.voice.listener import EvolveHotkey, VoiceListener
@@ -81,6 +82,19 @@ class Orchestrator:
         self._running = False
         self._pending: PendingAction | None = None
         self._max_history = 30
+
+    def _tool_format_provider(self) -> str:
+        if isinstance(self.llm, FallbackLLMClient):
+            active = self.llm.active_provider
+            if active in {"openai", "deepseek"}:
+                return active
+        return self.llm_provider
+
+    async def _handle_stop(self) -> None:
+        self._pending = None
+        self.state = AssistantState.IDLE
+        await self.tts.stop()
+        await self.narrator.announce("Остановлено")
 
     def _trim_messages(self) -> None:
         if len(self.messages) <= self._max_history:
@@ -170,6 +184,12 @@ class Orchestrator:
             )
             return
 
+        text = normalize_stt(text)
+
+        if is_stop_command(text):
+            await self._handle_stop()
+            return
+
         if awaiting_confirmation:
             await self._process_confirmation_text(text)
             return
@@ -177,6 +197,7 @@ class Orchestrator:
         await self._process_user_text(text)
 
     async def _on_listen_start(self) -> None:
+        await self.tts.stop()
         self.state = AssistantState.LISTENING
         await self.narrator.announce("Слушаю")
 
@@ -184,10 +205,7 @@ class Orchestrator:
         logger.info("User said: %s", text)
 
         if is_stop_command(text):
-            self._pending = None
-            self.state = AssistantState.IDLE
-            await self.tts.stop()
-            await self.narrator.announce("Остановлено")
+            await self._handle_stop()
             return
 
         learning_reply = await self.learning.process_user_text(text)
@@ -211,7 +229,7 @@ class Orchestrator:
                     "role": "assistant",
                     "content": response.content or "",
                 }
-                if self.llm_provider in {"openai", "deepseek"}:
+                if self._tool_format_provider() in {"openai", "deepseek"}:
                     assistant_msg["tool_calls"] = [
                         {
                             "id": call.id,
@@ -274,7 +292,8 @@ class Orchestrator:
         if "cuda" in text or "ptx" in text or "llama-server" in text:
             return (
                 "Ollama упала из-за ошибки видеокарты. "
-                "Добавьте DEEPSEEK_API_KEY в .env или перезапустите Ollama на CPU."
+                "Если задан DEEPSEEK_API_KEY, следующий запрос пойдёт через DeepSeek. "
+                "Иначе добавьте ключ в .env или перезапустите Ollama на CPU."
             )
         if "connection" in text or "refused" in text:
             return "Не удалось подключиться к языковой модели. Проверьте Ollama или API-ключ."
@@ -291,7 +310,7 @@ class Orchestrator:
 
     def _append_tool_result(self, tool_name: str, call_id: str, result: dict[str, Any]) -> None:
         content = self.tools.serialize_result(result)
-        if self.llm_provider in {"openai", "deepseek"}:
+        if self._tool_format_provider() in {"openai", "deepseek"}:
             self.messages.append(
                 {"role": "tool", "tool_call_id": call_id, "content": content}
             )

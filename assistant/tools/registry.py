@@ -151,8 +151,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "check_email_config",
+        "description": "Проверить, настроена ли отправка email (SMTP в .env)",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
         "name": "send_email",
-        "description": "Отправить email письмо",
+        "description": "Отправить email письмо через SMTP (нужны SMTP_USER и SMTP_PASSWORD в .env)",
         "parameters": {
             "type": "object",
             "properties": {
@@ -223,6 +228,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "press_key": input_control.press_key,
     "take_screenshot": screen.take_screenshot,
     "web_search": screen.web_search,
+    "check_email_config": email.check_email_config,
     "send_email": email.send_email,
 }
 
