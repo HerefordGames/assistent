@@ -36,4 +36,4 @@ learning:
     runtime: auto
     repo_url: https://github.com/HerefordGames/assistent
     starting_ref: main
-    auto_create_pr: false
+    auto_create_pr: true
