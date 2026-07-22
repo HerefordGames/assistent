@@ -91,6 +91,10 @@ class CursorCloudClient:
         starting_ref: str = "",
         auto_create_pr: bool = False,
         json_output: bool = False,
+        mode: str = "agent",
+        model: str | None = None,
+        model_params: list[dict[str, Any]] | None = None,
+        timeout_seconds: int | None = None,
     ) -> CloudRunResult:
         if not self.api_key:
             return CloudRunResult(
@@ -102,10 +106,15 @@ class CursorCloudClient:
                 error="CURSOR_API_KEY не задан",
             )
 
+        selected_model = model or self.model
         body: dict[str, Any] = {
             "prompt": {"text": prompt},
-            "model": {"id": self.model},
+            "model": {"id": selected_model},
         }
+        if model_params:
+            body["model"]["params"] = model_params
+        if mode in {"plan", "agent"}:
+            body["mode"] = mode
         if repo_url:
             repo_entry: dict[str, str] = {"url": repo_url}
             if starting_ref:
@@ -120,6 +129,15 @@ class CursorCloudClient:
                 "Пути относительно корня проекта. Минимальные рабочие изменения."
             )
 
+        deadline_seconds = timeout_seconds or self.timeout_seconds
+        return self._execute_run(body, deadline_seconds=deadline_seconds)
+
+    def _execute_run(
+        self,
+        body: dict[str, Any],
+        *,
+        deadline_seconds: int,
+    ) -> CloudRunResult:
         try:
             created = self._request("POST", "/agents", body)
         except Exception as exc:
@@ -147,13 +165,21 @@ class CursorCloudClient:
                 error="Cursor cloud: пустой agent/run id в ответе",
             )
 
-        deadline = time.monotonic() + self.timeout_seconds
+        deadline = time.monotonic() + deadline_seconds
         last_status = str(run.get("status") or "RUNNING")
         result_text = ""
         pr_url: str | None = None
         branch: str | None = None
+        run_mode = body.get("mode", "agent")
+        run_model = (body.get("model") or {}).get("id", self.model)
 
-        logger.info("Cursor cloud agent started: %s run=%s", agent_id, run_id)
+        logger.info(
+            "Cursor cloud started: agent=%s run=%s mode=%s model=%s",
+            agent_id,
+            run_id,
+            run_mode,
+            run_model,
+        )
 
         while time.monotonic() < deadline:
             try:
@@ -206,7 +232,7 @@ class CursorCloudClient:
             agent_id=agent_id,
             run_id=run_id,
             result_text=result_text,
-            error=f"Cursor cloud timeout ({self.timeout_seconds}s)",
+            error=f"Cursor cloud timeout ({deadline_seconds}s)",
         )
 
     def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:

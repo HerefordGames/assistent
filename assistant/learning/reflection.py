@@ -149,10 +149,20 @@ class ReflectionEngine:
 
     def build_improvement_brief(self, limit: int = 15) -> str:
         """Compile recent failures and corrections into a prompt for Cursor."""
+        stats = self.memory.get_stats()
+        pending = self.memory.count_pending_features()
         parts: list[str] = [
             "Проанализируй журнал взаимодействий голосового PC-ассистента и внеси улучшения в код.",
             "Проект: Python voice assistant (assistant/core/orchestrator.py, assistant/tools/, config.yaml).",
             "Минимальные, сфокусированные правки. Сохраняй существующие соглашения.",
+            "",
+            "## Статистика",
+            f"- Диалогов: {stats.get('interactions', 0)}",
+            f"- Ошибок инструментов: {stats.get('tool_failures', 0)}",
+            f"- Исправлений пользователя: {stats.get('corrections', 0)}",
+            f"- Запомненных фактов: {stats.get('memories', 0)}",
+            f"- Ожидающих функций: {pending}",
+            f"- Прошлых улучшений: {stats.get('improvements', 0)}",
             "",
         ]
 

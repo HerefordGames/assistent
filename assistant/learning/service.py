@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,9 @@ class LearningService:
         cursor_repo_url: str = "",
         cursor_starting_ref: str = "",
         cursor_auto_create_pr: bool = False,
+        cursor_thinking_model: str = "composer-2.5",
+        cursor_two_phase_evolution: bool = True,
+        cursor_plan_timeout_seconds: int = 600,
         evolve_hotkey: str = "ctrl+alt+e",
         evolution_mode: str = "auto",
         llm: LLMClient | None = None,
@@ -62,6 +66,7 @@ class LearningService:
         self._last_assistant_response: str = ""
         self._last_evolve_at: datetime | None = None
         self._evolving = False
+        self._progress_callback: Callable[[str], Awaitable[None]] | None = None
 
         db_path = memory_path or (PROJECT_ROOT / "data" / "learning.db")
         self.memory = LearningMemory(db_path)
@@ -75,8 +80,21 @@ class LearningService:
             repo_url=cursor_repo_url,
             starting_ref=cursor_starting_ref,
             auto_create_pr=cursor_auto_create_pr,
+            thinking_model=cursor_thinking_model,
+            two_phase_evolution=cursor_two_phase_evolution,
+            plan_timeout_seconds=cursor_plan_timeout_seconds,
         )
         self.cursor_enabled = cursor_enabled
+
+    def set_progress_callback(
+        self,
+        callback: Callable[[str], Awaitable[None]] | None,
+    ) -> None:
+        self._progress_callback = callback
+
+    async def _notify(self, message: str) -> None:
+        if self._progress_callback:
+            await self._progress_callback(message)
 
     def set_llm(self, llm: LLMClient, provider: str = "") -> None:
         self._llm = llm
@@ -251,21 +269,9 @@ class LearningService:
 
         self._evolving = True
         try:
+            await self._notify("Собираю журнал использования.")
             journal_brief = self.reflection.build_improvement_brief()
             evolution_plan = ""
-            if self.llm_provider in {"openai", "deepseek"}:
-                try:
-                    evolution_plan = await self.evolution.create_evolution_plan(
-                        self._llm, journal_brief
-                    )
-                except Exception:
-                    logger.exception("Evolution plan via LLM failed, using journal only")
-
-            cursor_prompt = self.evolution.build_cursor_prompt(journal_brief, evolution_plan)
-            improvement_id = self.memory.log_improvement(
-                (evolution_plan or journal_brief)[:500],
-                status="running",
-            )
 
             use_cursor = (
                 self.evolution_mode in {"auto", "cursor"}
@@ -273,9 +279,55 @@ class LearningService:
                 and self.cursor.is_configured
             )
 
+            if use_cursor and self.cursor.two_phase_evolution:
+                await self._notify(
+                    f"Думающая модель Cursor анализирует журнал и определяет улучшения."
+                )
+                plan_result = await asyncio.to_thread(
+                    self.cursor.analyze_journal,
+                    journal_brief,
+                )
+                if plan_result.success and plan_result.result_text:
+                    evolution_plan = plan_result.result_text
+                    await self._notify(
+                        self.evolution.summarize_plan_for_voice(evolution_plan)
+                    )
+                elif plan_result.error:
+                    logger.warning("Cursor plan phase failed: %s", plan_result.error)
+                    await self._notify(
+                        "Не удалось составить план через Cursor. Пробую применить улучшения напрямую."
+                    )
+            elif self._llm and self.llm_provider in {"openai", "deepseek"}:
+                try:
+                    evolution_plan = await self.evolution.create_evolution_plan(
+                        self._llm, journal_brief
+                    )
+                except Exception:
+                    logger.exception("Evolution plan via LLM failed, using journal only")
+
+            cursor_prompt = self.evolution.build_cursor_implementation_prompt(
+                journal_brief,
+                evolution_plan or "Определи улучшения самостоятельно по журналу.",
+            )
+            improvement_id = self.memory.log_improvement(
+                (evolution_plan or journal_brief)[:500],
+                status="running",
+            )
+
             if use_cursor:
+                await self._notify("Применяю улучшения в коде через Cursor.")
                 logger.info("Trying Cursor self-evolution")
-                run_result = await asyncio.to_thread(self.cursor.run_improvement, cursor_prompt)
+                if evolution_plan and self.cursor.two_phase_evolution:
+                    run_result = await asyncio.to_thread(
+                        self.cursor.run_self_evolution,
+                        journal_brief,
+                        evolution_plan,
+                    )
+                else:
+                    run_result = await asyncio.to_thread(
+                        self.cursor.run_self_evolution,
+                        journal_brief,
+                    )
                 if run_result.success:
                     if run_result.via == "cloud" and self.cursor.repo_url:
                         return self._finish_cloud_repo(improvement_id, run_result)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from assistant.llm.base import LLMClient
@@ -16,9 +17,30 @@ EVOLUTION_SYSTEM = (
     "1) Приоритетные проблемы 2) Новые возможности 3) Конкретные файлы и изменения 4) Порядок реализации."
 )
 
+CURSOR_ANALYSIS_INSTRUCTION = (
+    "Ты — архитектор и аналитик голосового PC-ассистента на Python для Windows.\n"
+    "Проект: assistant/core/orchestrator.py, assistant/tools/, assistant/learning/, "
+    "assistant/voice/, assistant/llm/, config.yaml.\n\n"
+    "Задача: САМОСТОЯТЕЛЬНО проанализировать журнал и определить, что ассистенту нужно "
+    "добавить, исправить и улучшить в своём коде. Не жди указаний — прими решения сам.\n\n"
+    "Обязательно учти:\n"
+    "- ошибки инструментов и неудачные диалоги;\n"
+    "- исправления пользователя («не так», «исправь»);\n"
+    "- запросы на новые функции («хочу чтобы ты…»);\n"
+    "- запомненные факты о пользователе;\n"
+    "- пробелы в UX, голосе, диалоге, безопасности.\n\n"
+    "Ответь на русском структурированным планом:\n"
+    "## Приоритеты (топ-3)\n"
+    "## Баги и исправления\n"
+    "## Новые возможности (что добавить)\n"
+    "## Файлы и конкретные изменения\n"
+    "## Порядок реализации\n"
+    "## Критерии успеха\n"
+)
+
 
 class EvolutionPlanner:
-    """Uses LLM to analyze learning journal and plan self-evolution."""
+    """Plans self-evolution from the learning journal."""
 
     async def create_evolution_plan(
         self,
@@ -50,14 +72,56 @@ class EvolutionPlanner:
             "исправь баги, добавь недостающие инструменты и улучши диалог."
         )
 
-    def build_cursor_prompt(self, journal_brief: str, evolution_plan: str) -> str:
+    def build_cursor_analysis_prompt(self, journal_brief: str) -> str:
+        return (
+            f"{CURSOR_ANALYSIS_INSTRUCTION}\n\n"
+            f"## Журнал использования\n{journal_brief}\n\n"
+            "Проанализируй журнал глубоко. Определи приоритеты и составь детальный план "
+            "саморазвития. Будь конкретен — указывай файлы, функции, инструменты."
+        )
+
+    def build_cursor_implementation_prompt(
+        self,
+        journal_brief: str,
+        analysis_plan: str,
+    ) -> str:
         return (
             "Ты улучшаешь собственный код — голосовой PC-ассистент на Python.\n"
-            "Проект: assistant/core/orchestrator.py, assistant/tools/, assistant/learning/, config.yaml.\n"
-            "Задача: модернизировать, дополнить и развить ассистента по плану ниже.\n"
-            "Минимальные сфокусированные правки. Сохраняй существующие соглашения.\n"
-            "Не редактируй plan-файлы. Проверь синтаксис после правок.\n\n"
-            f"## План развития (от AI-анализа)\n{evolution_plan}\n\n"
+            "Проект: assistant/core/orchestrator.py, assistant/tools/, assistant/learning/, "
+            "assistant/voice/, config.yaml.\n\n"
+            "Реализуй план саморазвития ниже. Минимальные сфокусированные правки. "
+            "Сохраняй существующие соглашения. Новые инструменты регистрируй в "
+            "assistant/tools/registry.py. Не редактируй plan-файлы. Проверь синтаксис.\n\n"
+            f"## План (определён thinking-моделью Cursor)\n{analysis_plan}\n\n"
             f"## Журнал использования\n{journal_brief}\n\n"
-            "Внеси конкретные изменения в код: новые инструменты, исправления, улучшения UX."
+            "Внеси конкретные изменения в код согласно плану. "
+            "Сначала критичные баги, затем запрошенные функции, затем UX."
         )
+
+    def build_cursor_prompt(self, journal_brief: str, evolution_plan: str) -> str:
+        if evolution_plan:
+            return self.build_cursor_implementation_prompt(journal_brief, evolution_plan)
+        return self.build_cursor_analysis_prompt(journal_brief)
+
+    @staticmethod
+    def summarize_plan_for_voice(plan_text: str, max_len: int = 220) -> str:
+        if not plan_text.strip():
+            return "План саморазвития готов. Применяю изменения."
+
+        for pattern in (
+            r"(?mi)^##\s*Приоритет[^\n]*\n+(.*?)(?=^##|\Z)",
+            r"(?mi)^[-*•]\s+(.+)$",
+            r"(?m)^(\d+[\).]\s*.+)$",
+        ):
+            match = re.search(pattern, plan_text, re.DOTALL)
+            if match:
+                line = match.group(1).strip().splitlines()[0].strip("-*• ")
+                if line:
+                    summary = f"Определил приоритет: {line}"
+                    return summary[:max_len]
+
+        first_line = next(
+            (ln.strip("-*• ") for ln in plan_text.splitlines() if ln.strip()),
+            "План саморазвития готов",
+        )
+        return f"Определил план: {first_line[:max_len]}"

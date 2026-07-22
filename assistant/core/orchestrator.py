@@ -47,6 +47,9 @@ class Orchestrator:
             cursor_repo_url=config.learning_cursor_repo_url,
             cursor_starting_ref=config.learning_cursor_starting_ref,
             cursor_auto_create_pr=config.learning_cursor_auto_create_pr,
+            cursor_thinking_model=config.learning_cursor_thinking_model,
+            cursor_two_phase_evolution=config.learning_cursor_two_phase,
+            cursor_plan_timeout_seconds=config.learning_cursor_plan_timeout,
             evolve_hotkey=config.evolve_hotkey,
             evolution_mode=config.learning_evolution_mode,
         )
@@ -65,6 +68,7 @@ class Orchestrator:
             compute_type=config.stt_compute_type,
         )
         self.narrator = Narrator(self.tts)
+        self.learning.set_progress_callback(self.narrator.announce)
         self.llm, self.llm_provider = create_llm_client(config)
         self.learning.set_llm(self.llm, self.llm_provider)
         self.tools = ToolRegistry(
@@ -137,7 +141,7 @@ class Orchestrator:
             await self.narrator.announce("Саморазвитие уже выполняется.")
             return
 
-        await self.narrator.announce("Начинаю саморазвитие. Анализирую журнал и улучшаю код.")
+        await self.narrator.announce("Запускаю саморазвитие.")
         result = await self.learning.trigger_improvement()
         if result.get("message"):
             await self.narrator.announce(result["message"])
