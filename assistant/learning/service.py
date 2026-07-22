@@ -15,7 +15,9 @@ from assistant.learning.reflection import (
     ReflectionEngine,
     extract_remember_content,
     is_correction,
+    is_email_capability_request,
     is_feature_request,
+    is_frustration_command,
     is_improve_command,
     is_recall_command,
     is_remember_command,
@@ -168,11 +170,25 @@ class LearningService:
         if is_feature_request(text):
             self.memory.log_feature_request(text)
             logger.info("Logged feature request: %s", text)
+            if is_email_capability_request(text):
+                return (
+                    "Отправка email уже доступна. "
+                    "Скажите «отправь письмо на адрес@example.com с темой ... и текстом ...». "
+                    "Для Яндекса укажите SMTP_USER и SMTP_PASSWORD в .env."
+                )
             return (
                 "Запрос сохранён. "
                 f"Нажмите {self.evolve_hotkey} или скажите «развивайся», "
                 "чтобы я реализовал это через саморазвитие."
             )
+
+        if is_frustration_command(text):
+            self.memory.log_reflection(
+                kind="user_frustration",
+                summary=f"Раздражение пользователя: {text}",
+                context={"user_text": text},
+            )
+            return "__frustration__"
 
         return None
 

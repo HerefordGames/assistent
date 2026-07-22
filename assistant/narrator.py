@@ -24,6 +24,7 @@ ACTION_DESCRIPTIONS: dict[str, Callable[[dict[str, Any]], str]] = {
     "take_screenshot": lambda _: "Делаю скриншот экрана",
     "web_search": lambda a: f"Ищу в интернете: {a.get('query', '')}",
     "send_email": lambda a: f"Отправляю письмо на {a.get('to', '')}",
+    "check_email_config": lambda _: "Проверяю настройки почты",
     "remember_fact": lambda a: f"Запоминаю: {a.get('content', '')[:80]}",
     "recall_memory": lambda _: "Проверяю память",
     "trigger_self_improvement": lambda _: "Запускаю самоулучшение через Cursor",
@@ -56,6 +57,8 @@ class Narrator:
             if tool_name == "take_screenshot" and "text" in result:
                 preview = str(result["text"])[:120]
                 return f"На экране: {preview}"
+            if tool_name == "check_email_config":
+                return str(result.get("message", "Проверено"))
             if tool_name == "recall_memory" and "memories" in result:
                 count = result.get("count", 0)
                 return f"В памяти {count} записей"
@@ -96,5 +99,5 @@ class Narrator:
     @staticmethod
     def is_denial(text: str) -> bool:
         normalized = text.lower().strip()
-        no_words = {"нет", "no", "отмена", "отменить", "не надо", "стоп"}
+        no_words = {"нет", "no", "отмена", "отменить", "не надо"}
         return any(word in normalized for word in no_words)
