@@ -14,6 +14,7 @@ from assistant.learning.reflection import (
     ReflectionEngine,
     extract_remember_content,
     is_correction,
+    is_email_capability_request,
     is_feature_request,
     is_improve_command,
     is_recall_command,
@@ -144,6 +145,13 @@ class LearningService:
         if is_improve_command(text):
             result = await self._run_evolution(manual=True)
             return result.get("message", "Готово.")
+
+        if is_email_capability_request(text):
+            return (
+                "Отправка email уже доступна. "
+                "Скажите, например: отправь письмо на адрес example@mail.ru с текстом привет. "
+                "Для работы укажите SMTP_USER и SMTP_PASSWORD в файле .env."
+            )
 
         if is_feature_request(text):
             self.memory.log_feature_request(text)

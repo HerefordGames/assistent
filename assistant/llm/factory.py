@@ -4,6 +4,7 @@ import logging
 
 from assistant.config import AppConfig
 from assistant.llm.base import LLMClient
+from assistant.llm.fallback_client import FallbackLLMClient
 from assistant.llm.ollama_client import OllamaClient
 from assistant.llm.openai_compatible_client import OpenAICompatibleClient
 
@@ -49,6 +50,33 @@ def create_llm_client(config: AppConfig) -> tuple[LLMClient, str]:
         provider = "ollama"
 
     return (
-        OllamaClient(host=config.ollama_host, model=config.ollama_model),
-        "ollama",
+        _maybe_with_fallback(
+            OllamaClient(host=config.ollama_host, model=config.ollama_model),
+            "ollama",
+            config,
+        )
+    )
+
+
+def _maybe_with_fallback(
+    primary: LLMClient,
+    primary_provider: str,
+    config: AppConfig,
+) -> tuple[LLMClient, str]:
+    """Wrap Ollama with DeepSeek fallback when API key is available."""
+    if primary_provider != "ollama" or not config.deepseek_api_key:
+        return primary, primary_provider
+
+    fallback = OpenAICompatibleClient(
+        api_key=config.deepseek_api_key,
+        model=config.deepseek_model,
+        base_url=config.deepseek_base_url,
+    )
+    logger.info(
+        "DeepSeek настроен как резерв при сбое Ollama/CUDA (%s).",
+        config.deepseek_model,
+    )
+    return (
+        FallbackLLMClient(primary, fallback, primary_provider, "deepseek"),
+        primary_provider,
     )

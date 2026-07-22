@@ -93,3 +93,26 @@ async def send_email(
         }
     except Exception as exc:
         return {"success": False, "error": str(exc)}
+
+
+async def check_email_config() -> dict[str, Any]:
+    settings = _smtp_settings()
+    user = settings["user"]
+    password = settings["password"]
+    if not user or not password:
+        return {
+            "success": True,
+            "configured": False,
+            "message": (
+                "Почта не настроена. Укажите SMTP_USER и SMTP_PASSWORD в .env "
+                "(для Яндекса — пароль приложения)."
+            ),
+        }
+    return {
+        "success": True,
+        "configured": True,
+        "message": f"Почта настроена: {user} через {settings['host']}:{settings['port']}",
+        "host": settings["host"],
+        "port": settings["port"],
+        "user": user,
+    }

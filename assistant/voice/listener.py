@@ -33,11 +33,13 @@ class VoiceListener:
         silence_duration: float = 1.5,
         max_record_seconds: float = 30.0,
         on_toggle: Callable[[bool], None] | None = None,
+        on_hotkey: Callable[[], None] | None = None,
     ) -> None:
         self.hotkey = hotkey
         self.silence_duration = silence_duration
         self.max_record_seconds = max_record_seconds
         self.on_toggle = on_toggle
+        self.on_hotkey = on_hotkey
 
         self._listening = False
         self._stop_event = threading.Event()
@@ -67,6 +69,9 @@ class VoiceListener:
     def _on_hotkey(self) -> None:
         if self._loop is None:
             return
+
+        if self.on_hotkey:
+            self._loop.call_soon_threadsafe(self.on_hotkey)
 
         if self._listening:
             self._cancel_event.set()

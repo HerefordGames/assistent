@@ -9,10 +9,11 @@ from typing import Any
 from assistant.config import AppConfig
 from assistant.core.state import AssistantState
 from assistant.learning import tools as learning_tools
-from assistant.learning.reflection import is_stop_command
+from assistant.learning.reflection import is_frustration, is_stop_command
 from assistant.learning.service import LearningService
 from assistant.llm.base import SYSTEM_PROMPT, LLMClient
 from assistant.llm.factory import create_llm_client
+from assistant.llm.fallback_client import FallbackLLMClient
 from assistant.narrator import Narrator
 from assistant.tools.registry import ToolRegistry
 from assistant.voice.listener import EvolveHotkey, VoiceListener
@@ -75,12 +76,22 @@ class Orchestrator:
             hotkey=config.hotkey,
             silence_duration=config.silence_duration,
             max_record_seconds=config.max_record_seconds,
+            on_hotkey=self._on_hotkey_pressed,
         )
         self.evolve_hotkey = EvolveHotkey(config.evolve_hotkey)
 
         self._running = False
         self._pending: PendingAction | None = None
         self._max_history = 30
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _on_hotkey_pressed(self) -> None:
+        """Stop TTS immediately when hotkey is pressed during speech."""
+        if self.state not in {AssistantState.SPEAKING, AssistantState.PROCESSING}:
+            return
+        if self._loop is None:
+            return
+        self._loop.create_task(self.tts.stop())
 
     def _trim_messages(self) -> None:
         if len(self.messages) <= self._max_history:
@@ -93,6 +104,7 @@ class Orchestrator:
         self.listener.start(loop)
         self.evolve_hotkey.start(loop)
         self._running = True
+        self._loop = loop
 
         evolve_task = asyncio.create_task(self._evolve_hotkey_loop())
 
@@ -170,6 +182,14 @@ class Orchestrator:
             )
             return
 
+        if is_stop_command(text):
+            await self._handle_stop()
+            return
+
+        if is_frustration(text):
+            await self._handle_stop("Понял, останавливаюсь. Скажите, когда будете готовы.")
+            return
+
         if awaiting_confirmation:
             await self._process_confirmation_text(text)
             return
@@ -177,17 +197,39 @@ class Orchestrator:
         await self._process_user_text(text)
 
     async def _on_listen_start(self) -> None:
+        if self.state in {AssistantState.SPEAKING, AssistantState.PROCESSING}:
+            await self.tts.stop()
         self.state = AssistantState.LISTENING
         await self.narrator.announce("Слушаю")
+
+    async def _handle_stop(self, message: str = "Остановлено") -> None:
+        self._pending = None
+        self.state = AssistantState.IDLE
+        await self.tts.stop()
+        await self.narrator.announce(message)
+
+    def _effective_llm_provider(self) -> str:
+        if isinstance(self.llm, FallbackLLMClient):
+            return self.llm.active_provider
+        return self.llm_provider
+
+    async def _notify_llm_fallback(self) -> None:
+        if not isinstance(self.llm, FallbackLLMClient) or not self.llm._fallback_used:
+            return
+        self.llm._fallback_used = False
+        await self.narrator.announce(
+            "Ollama недоступна, переключился на DeepSeek."
+        )
 
     async def _process_user_text(self, text: str) -> None:
         logger.info("User said: %s", text)
 
         if is_stop_command(text):
-            self._pending = None
-            self.state = AssistantState.IDLE
-            await self.tts.stop()
-            await self.narrator.announce("Остановлено")
+            await self._handle_stop()
+            return
+
+        if is_frustration(text):
+            await self._handle_stop("Понял, останавливаюсь. Скажите, когда будете готовы.")
             return
 
         learning_reply = await self.learning.process_user_text(text)
@@ -205,13 +247,14 @@ class Orchestrator:
 
         try:
             response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+            await self._notify_llm_fallback()
 
             while response.tool_calls:
                 assistant_msg: dict[str, Any] = {
                     "role": "assistant",
                     "content": response.content or "",
                 }
-                if self.llm_provider in {"openai", "deepseek"}:
+                if self._effective_llm_provider() in {"openai", "deepseek"}:
                     assistant_msg["tool_calls"] = [
                         {
                             "id": call.id,
@@ -246,6 +289,7 @@ class Orchestrator:
                     self._append_tool_result(call.name, call.id, result)
 
                 response = await self.llm.chat(self.messages, tools=self.tools.get_definitions())
+                await self._notify_llm_fallback()
                 self._trim_messages()
 
             if response.content:
@@ -291,7 +335,7 @@ class Orchestrator:
 
     def _append_tool_result(self, tool_name: str, call_id: str, result: dict[str, Any]) -> None:
         content = self.tools.serialize_result(result)
-        if self.llm_provider in {"openai", "deepseek"}:
+        if self._effective_llm_provider() in {"openai", "deepseek"}:
             self.messages.append(
                 {"role": "tool", "tool_call_id": call_id, "content": content}
             )
@@ -299,6 +343,10 @@ class Orchestrator:
             self.messages.append({"role": "tool", "content": content})
 
     async def _process_confirmation_text(self, text: str) -> None:
+        if is_stop_command(text):
+            await self._handle_stop()
+            return
+
         if self.narrator.is_denial(text):
             self._pending = None
             self.state = AssistantState.IDLE

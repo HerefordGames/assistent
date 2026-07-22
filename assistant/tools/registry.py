@@ -167,6 +167,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["to", "body"],
         },
     },
+    {
+        "name": "check_email_config",
+        "description": "Проверить, настроена ли отправка email (SMTP)",
+        "parameters": {"type": "object", "properties": {}},
+    },
 ]
 
 LEARNING_TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -224,6 +229,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "take_screenshot": screen.take_screenshot,
     "web_search": screen.web_search,
     "send_email": email.send_email,
+    "check_email_config": email.check_email_config,
 }
 
 LEARNING_TOOL_HANDLERS: dict[str, ToolHandler] = {
