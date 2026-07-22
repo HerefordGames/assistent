@@ -1,0 +1,17 @@
+faster-whisper
+edge-tts
+sounddevice
+numpy
+keyboard
+pyautogui
+pywinauto
+psutil
+openai
+ollama
+pydantic-settings
+python-dotenv
+pyyaml
+pygame
+pytesseract
+Pillow
+cursor-sdk

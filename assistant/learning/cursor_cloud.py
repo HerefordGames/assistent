@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import json
+import logging
+import platform
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+API_BASE = "https://api.cursor.com/v1"
+TERMINAL_STATUSES = {"FINISHED", "ERROR", "CANCELLED", "EXPIRED"}
+
+
+@dataclass
+class CloudRunResult:
+    success: bool
+    status: str
+    agent_id: str | None
+    run_id: str | None
+    result_text: str
+    error: str | None = None
+    pr_url: str | None = None
+
+
+PLACEHOLDER_REPO_MARKERS = (
+    "github.com/you/",
+    "your-org/your-repo",
+    "ваш_логин",
+    "your-username",
+)
+
+
+def is_placeholder_repo_url(repo_url: str) -> bool:
+    normalized = repo_url.strip().lower()
+    if not normalized:
+        return True
+    return any(marker in normalized for marker in PLACEHOLDER_REPO_MARKERS)
+
+
+def normalize_repo_url(repo_url: str) -> str:
+    cleaned = repo_url.strip()
+    if is_placeholder_repo_url(cleaned):
+        return ""
+    return cleaned
+
+
+def is_windows() -> bool:
+    return platform.system().lower() == "windows"
+
+
+def is_repo_validation_error(error: str | None) -> bool:
+    if not error:
+        return False
+    lowered = error.lower()
+    return (
+        "validation_error" in lowered
+        or "failed to verify existence of branch" in lowered
+        or ("repository" in lowered and "branch" in lowered)
+    )
+
+
+class CursorCloudClient:
+    """Run Cursor cloud agents via REST API (no local bridge)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "composer-2.5",
+        timeout_seconds: int = 900,
+        poll_interval_seconds: float = 5.0,
+    ) -> None:
+        self.api_key = api_key
+        self.model = model
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval_seconds = poll_interval_seconds
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_key)
+
+    def run_improvement(
+        self,
+        prompt: str,
+        *,
+        repo_url: str = "",
+        starting_ref: str = "",
+        auto_create_pr: bool = False,
+        json_output: bool = False,
+    ) -> CloudRunResult:
+        if not self.api_key:
+            return CloudRunResult(
+                success=False,
+                status="no_api_key",
+                agent_id=None,
+                run_id=None,
+                result_text="",
+                error="CURSOR_API_KEY не задан",
+            )
+
+        body: dict[str, Any] = {
+            "prompt": {"text": prompt},
+            "model": {"id": self.model},
+        }
+        if repo_url:
+            repo_entry: dict[str, str] = {"url": repo_url}
+            if starting_ref:
+                repo_entry["startingRef"] = starting_ref
+            body["repos"] = [repo_entry]
+            body["autoCreatePR"] = auto_create_pr
+        elif json_output:
+            body["prompt"]["text"] = (
+                prompt
+                + "\n\nВерни ТОЛЬКО валидный JSON без markdown:\n"
+                '{"summary":"кратко что сделано","files":[{"path":"assistant/...","content":"полный код"}]}\n'
+                "Пути относительно корня проекта. Минимальные рабочие изменения."
+            )
+
+        try:
+            created = self._request("POST", "/agents", body)
+        except Exception as exc:
+            logger.exception("Cursor cloud create failed")
+            return CloudRunResult(
+                success=False,
+                status="startup_error",
+                agent_id=None,
+                run_id=None,
+                result_text="",
+                error=str(exc),
+            )
+
+        agent = created.get("agent") or {}
+        run = created.get("run") or {}
+        agent_id = str(agent.get("id") or "")
+        run_id = str(run.get("id") or "")
+        if not agent_id or not run_id:
+            return CloudRunResult(
+                success=False,
+                status="error",
+                agent_id=agent_id or None,
+                run_id=run_id or None,
+                result_text="",
+                error="Cursor cloud: пустой agent/run id в ответе",
+            )
+
+        deadline = time.monotonic() + self.timeout_seconds
+        last_status = str(run.get("status") or "RUNNING")
+        result_text = ""
+        pr_url: str | None = None
+
+        while time.monotonic() < deadline:
+            try:
+                run_data = self._request("GET", f"/agents/{agent_id}/runs/{run_id}")
+            except Exception as exc:
+                logger.warning("Cursor cloud poll failed: %s", exc)
+                time.sleep(self.poll_interval_seconds)
+                continue
+
+            last_status = str(run_data.get("status") or last_status)
+            if last_status in TERMINAL_STATUSES:
+                result_text = str(run_data.get("result") or "")
+                git = run_data.get("git") or {}
+                branches = git.get("branches") or []
+                for branch in branches:
+                    if branch.get("prUrl"):
+                        pr_url = str(branch["prUrl"])
+                        break
+                success = last_status == "FINISHED"
+                error = None if success else f"Cursor cloud run {last_status}"
+                return CloudRunResult(
+                    success=success,
+                    status=last_status,
+                    agent_id=agent_id,
+                    run_id=run_id,
+                    result_text=result_text,
+                    error=error,
+                    pr_url=pr_url,
+                )
+
+            time.sleep(self.poll_interval_seconds)
+
+        return CloudRunResult(
+            success=False,
+            status="timeout",
+            agent_id=agent_id,
+            run_id=run_id,
+            result_text=result_text,
+            error=f"Cursor cloud timeout ({self.timeout_seconds}s)",
+        )
+
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        url = f"{API_BASE}{path}"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(url, data=payload, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                raw = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Cursor API {exc.code}: {detail[:500]}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Cursor API network error: {exc}") from exc
+
+        if not raw.strip():
+            return {}
+        return json.loads(raw)

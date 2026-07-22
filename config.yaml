@@ -1,0 +1,39 @@
+voice:
+  tts_voice: ru-RU-DmitryNeural
+  stt_model: medium
+  stt_language: ru
+  stt_device: cpu
+  stt_compute_type: int8
+  silence_duration: 1.5
+  max_record_seconds: 30
+
+hotkey: ctrl+alt+space
+evolve_hotkey: ctrl+alt+e
+
+assistant:
+  name: Ассистент
+  language: ru
+
+safety:
+  require_confirmation: true
+  destructive_tools:
+    - delete_file
+    - delete_directory
+    - run_shell
+    - send_email
+
+learning:
+  enabled: true
+  memory_path: data/learning.db
+  auto_improve_threshold: 5
+  auto_evolve_after_interactions: 25
+  min_evolve_interval_minutes: 60
+  proactive_evolution: true
+  evolution_mode: auto
+  cursor:
+    enabled: true
+    model: composer-2.5
+    runtime: auto
+    repo_url: https://github.com/HerefordGames/assistent
+    starting_ref: main
+    auto_create_pr: false
