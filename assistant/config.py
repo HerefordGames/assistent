@@ -94,6 +94,16 @@ class AppConfig:
         )
         self.learning_cursor_starting_ref: str = cursor_cfg.get("starting_ref", "")
         self.learning_cursor_auto_create_pr: bool = cursor_cfg.get("auto_create_pr", False)
+        self.learning_cursor_thinking_model: str = cursor_cfg.get(
+            "thinking_model", cursor_cfg.get("model", "composer-2.5")
+        )
+        self.learning_cursor_two_phase: bool = cursor_cfg.get("two_phase_evolution", True)
+        self.learning_cursor_plan_timeout: int = int(
+            cursor_cfg.get("plan_timeout_seconds", 600)
+        )
+        self.learning_cursor_create_timeout: int = int(
+            cursor_cfg.get("create_timeout_seconds", 180)
+        )
 
     @property
     def llm_provider(self) -> str:

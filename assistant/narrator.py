@@ -24,6 +24,21 @@ ACTION_DESCRIPTIONS: dict[str, Callable[[dict[str, Any]], str]] = {
     "take_screenshot": lambda _: "Делаю скриншот экрана",
     "web_search": lambda a: f"Ищу в интернете: {a.get('query', '')}",
     "send_email": lambda a: f"Отправляю письмо на {a.get('to', '')}",
+    "check_email_config": lambda _: "Проверяю настройки почты",
+    "create_reminder": lambda a: f"Ставлю напоминание: {a.get('message', '')[:60]}",
+    "list_reminders": lambda _: "Смотрю напоминания",
+    "cancel_reminder": lambda a: f"Отменяю напоминание {a.get('reminder_id', '')}",
+    "get_active_window": lambda _: "Смотрю активное окно",
+    "list_windows": lambda _: "Смотрю список окон",
+    "focus_window": lambda a: f"Переключаюсь на окно {a.get('title', '')}",
+    "click_screen": lambda a: f"Кликаю в {a.get('x', '')},{a.get('y', '')}",
+    "get_clipboard": lambda _: "Читаю буфер обмена",
+    "set_clipboard": lambda _: "Копирую в буфер",
+    "save_macro": lambda a: f"Сохраняю навык {a.get('name', '')}",
+    "list_macros": lambda _: "Смотрю навыки",
+    "run_macro": lambda a: f"Запускаю навык {a.get('name', '')}",
+    "delete_macro": lambda a: f"Удаляю навык {a.get('name', '')}",
+    "forget_fact": lambda a: f"Забываю: {a.get('query', '')[:60]}",
     "remember_fact": lambda a: f"Запоминаю: {a.get('content', '')[:80]}",
     "recall_memory": lambda _: "Проверяю память",
     "trigger_self_improvement": lambda _: "Запускаю самоулучшение через Cursor",
@@ -56,6 +71,8 @@ class Narrator:
             if tool_name == "take_screenshot" and "text" in result:
                 preview = str(result["text"])[:120]
                 return f"На экране: {preview}"
+            if tool_name == "check_email_config":
+                return str(result.get("message", "Проверено"))
             if tool_name == "recall_memory" and "memories" in result:
                 count = result.get("count", 0)
                 return f"В памяти {count} записей"
@@ -96,5 +113,5 @@ class Narrator:
     @staticmethod
     def is_denial(text: str) -> bool:
         normalized = text.lower().strip()
-        no_words = {"нет", "no", "отмена", "отменить", "не надо", "стоп"}
+        no_words = {"нет", "no", "отмена", "отменить", "не надо"}
         return any(word in normalized for word in no_words)

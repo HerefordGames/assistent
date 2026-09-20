@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -12,15 +13,24 @@ from assistant.learning.evolution import EvolutionPlanner
 from assistant.learning.memory import LearningMemory
 from assistant.learning.reflection import (
     ReflectionEngine,
+    extract_forget_content,
     extract_remember_content,
     is_correction,
+    is_email_capability_request,
     is_feature_request,
+    is_forget_command,
+    is_frustration_command,
     is_improve_command,
     is_recall_command,
     is_remember_command,
 )
 from assistant.learning.local_evolver import LocalCodeEvolver
 from assistant.llm.base import LLMClient
+from assistant.tools import email as email_tools
+from assistant.tools import macros as macro_tools
+from assistant.tools import reminders as reminder_tools
+from assistant.tools.macros import parse_list_macros, parse_run_macro, parse_save_macro
+from assistant.tools.reminders import parse_reminder_command
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +53,10 @@ class LearningService:
         cursor_repo_url: str = "",
         cursor_starting_ref: str = "",
         cursor_auto_create_pr: bool = False,
+        cursor_thinking_model: str = "composer-2.5",
+        cursor_two_phase_evolution: bool = True,
+        cursor_plan_timeout_seconds: int = 600,
+        cursor_create_timeout_seconds: int = 180,
         evolve_hotkey: str = "ctrl+alt+e",
         evolution_mode: str = "auto",
         llm: LLMClient | None = None,
@@ -62,6 +76,7 @@ class LearningService:
         self._last_assistant_response: str = ""
         self._last_evolve_at: datetime | None = None
         self._evolving = False
+        self._progress_callback: Callable[[str], Awaitable[None]] | None = None
 
         db_path = memory_path or (PROJECT_ROOT / "data" / "learning.db")
         self.memory = LearningMemory(db_path)
@@ -75,8 +90,22 @@ class LearningService:
             repo_url=cursor_repo_url,
             starting_ref=cursor_starting_ref,
             auto_create_pr=cursor_auto_create_pr,
+            thinking_model=cursor_thinking_model,
+            two_phase_evolution=cursor_two_phase_evolution,
+            plan_timeout_seconds=cursor_plan_timeout_seconds,
+            create_timeout_seconds=cursor_create_timeout_seconds,
         )
         self.cursor_enabled = cursor_enabled
+
+    def set_progress_callback(
+        self,
+        callback: Callable[[str], Awaitable[None]] | None,
+    ) -> None:
+        self._progress_callback = callback
+
+    async def _notify(self, message: str) -> None:
+        if self._progress_callback:
+            await self._progress_callback(message)
 
     def set_llm(self, llm: LLMClient, provider: str = "") -> None:
         self._llm = llm
@@ -134,12 +163,46 @@ class LearningService:
             self.memory.add_memory(content, category="user_note")
             return f"Запомнил: {content}"
 
+        if is_forget_command(text):
+            query = extract_forget_content(text)
+            if not query:
+                return "Что забыть? Скажите: забудь и ключевые слова."
+            deleted = self.memory.delete_memory(query)
+            if deleted <= 0:
+                return f"В памяти ничего не нашёл по «{query}»."
+            return f"Забыл записей: {deleted}."
+
         if is_recall_command(text):
             memories = self.memory.get_memories(limit=10)
             if not memories:
                 return "Пока ничего не запомнил."
             lines = [f"{i + 1}. {m.content}" for i, m in enumerate(reversed(memories))]
             return "Я запомнил: " + "; ".join(lines)
+
+        reminder = parse_reminder_command(text)
+        if reminder:
+            result = await reminder_tools.create_reminder(
+                reminder["message"],
+                reminder["minutes"],
+            )
+            return result.get("message", "Напоминание создано.")
+
+        save_macro = parse_save_macro(text)
+        if save_macro:
+            result = await macro_tools.save_macro(
+                save_macro["name"],
+                description=save_macro["description"],
+                steps=[{"type": "note", "text": save_macro["description"]}],
+            )
+            return result.get("message", "Навык сохранён.")
+
+        run_name = parse_run_macro(text)
+        if run_name:
+            return f"__run_macro__:{run_name}"
+
+        if parse_list_macros(text):
+            result = await macro_tools.list_macros()
+            return result.get("message", "Навыков нет.")
 
         if is_improve_command(text):
             result = await self._run_evolution(manual=True)
@@ -148,11 +211,30 @@ class LearningService:
         if is_feature_request(text):
             self.memory.log_feature_request(text)
             logger.info("Logged feature request: %s", text)
+            if is_email_capability_request(text):
+                status = email_tools.email_config_status()
+                if status.get("configured"):
+                    return (
+                        "Отправка email уже доступна и настроена. "
+                        "Скажите: отправь письмо на адрес с темой и текстом."
+                    )
+                return (
+                    "Отправка email уже есть в коде, но SMTP не настроен. "
+                    "Укажите SMTP_USER и SMTP_PASSWORD в .env (для Яндекса — пароль приложения)."
+                )
             return (
                 "Запрос сохранён. "
                 f"Нажмите {self.evolve_hotkey} или скажите «развивайся», "
                 "чтобы я реализовал это через саморазвитие."
             )
+
+        if is_frustration_command(text):
+            self.memory.log_reflection(
+                kind="user_frustration",
+                summary=f"Раздражение пользователя: {text}",
+                context={"user_text": text},
+            )
+            return "__frustration__"
 
         return None
 
@@ -176,6 +258,27 @@ class LearningService:
             return {"success": False, "error": "Самообучение отключено"}
         mem_id = self.memory.add_memory(content, category)
         return {"success": True, "id": mem_id, "message": f"Запомнил: {content}"}
+
+    def maybe_habit_suggestion(self, text: str) -> str | None:
+        """Non-blocking hint when the same phrase repeats often."""
+        if not self.enabled:
+            return None
+        similar = self.memory.count_similar_interactions(text)
+        if similar >= 3 and len(text.strip()) > 8:
+            preview = text.strip()[:80]
+            return (
+                f"Кстати, вы часто говорите похожее. "
+                f"Могу запомнить как привычку — скажите: запомни это: {preview}"
+            )
+        return None
+
+    def forget(self, query: str) -> dict[str, Any]:
+        if not self.enabled:
+            return {"success": False, "error": "Самообучение отключено"}
+        deleted = self.memory.delete_memory(query)
+        if deleted <= 0:
+            return {"success": False, "error": f"Ничего не нашёл по «{query}»"}
+        return {"success": True, "deleted": deleted, "message": f"Забыл записей: {deleted}"}
 
     def recall(self, limit: int = 10) -> dict[str, Any]:
         if not self.enabled:
@@ -251,21 +354,9 @@ class LearningService:
 
         self._evolving = True
         try:
+            await self._notify("Собираю журнал использования.")
             journal_brief = self.reflection.build_improvement_brief()
             evolution_plan = ""
-            if self.llm_provider in {"openai", "deepseek"}:
-                try:
-                    evolution_plan = await self.evolution.create_evolution_plan(
-                        self._llm, journal_brief
-                    )
-                except Exception:
-                    logger.exception("Evolution plan via LLM failed, using journal only")
-
-            cursor_prompt = self.evolution.build_cursor_prompt(journal_brief, evolution_plan)
-            improvement_id = self.memory.log_improvement(
-                (evolution_plan or journal_brief)[:500],
-                status="running",
-            )
 
             use_cursor = (
                 self.evolution_mode in {"auto", "cursor"}
@@ -273,12 +364,51 @@ class LearningService:
                 and self.cursor.is_configured
             )
 
+            if use_cursor and self.cursor.two_phase_evolution:
+                await self._notify(
+                    f"Думающая модель Cursor анализирует журнал и определяет улучшения."
+                )
+                plan_result = await asyncio.to_thread(
+                    self.cursor.analyze_journal,
+                    journal_brief,
+                )
+                if plan_result.success and plan_result.result_text:
+                    evolution_plan = plan_result.result_text
+                    await self._notify(
+                        self.evolution.summarize_plan_for_voice(evolution_plan)
+                    )
+                elif plan_result.error:
+                    logger.warning("Cursor plan phase failed: %s", plan_result.error)
+                    await self._notify(
+                        "Не удалось составить план через Cursor. Пробую применить улучшения напрямую."
+                    )
+            elif self._llm and self.llm_provider in {"openai", "deepseek"}:
+                try:
+                    evolution_plan = await self.evolution.create_evolution_plan(
+                        self._llm, journal_brief
+                    )
+                except Exception:
+                    logger.exception("Evolution plan via LLM failed, using journal only")
+
+            cursor_prompt = self.evolution.build_cursor_implementation_prompt(
+                journal_brief,
+                evolution_plan or "Определи улучшения самостоятельно по журналу.",
+            )
+            improvement_id = self.memory.log_improvement(
+                (evolution_plan or journal_brief)[:500],
+                status="running",
+            )
+
             if use_cursor:
+                await self._notify("Применяю улучшения в коде через Cursor.")
                 logger.info("Trying Cursor self-evolution")
-                run_result = await asyncio.to_thread(self.cursor.run_improvement, cursor_prompt)
+                run_result = await asyncio.to_thread(
+                    self.cursor.run_improvement,
+                    cursor_prompt,
+                )
                 if run_result.success:
-                    if run_result.via == "cloud" and run_result.pr_url:
-                        return self._finish_cloud_pr(improvement_id, run_result)
+                    if run_result.via == "cloud" and self.cursor.repo_url:
+                        return self._finish_cloud_repo(improvement_id, run_result)
                     if run_result.via == "cloud" and not self.cursor.repo_url:
                         applied = await self._apply_cloud_json(run_result.result_text)
                         if applied.success:
@@ -307,9 +437,16 @@ class LearningService:
                         "message": f"Не удалось улучшить: {run_result.error}",
                     }
                 if run_result.error:
-                    logger.warning("Cursor failed (%s), trying fallback", run_result.error)
+                    logger.warning("Cursor failed (%s)", run_result.error)
+                    if self.cursor.repo_url:
+                        return self._finish_cursor_failure(improvement_id, run_result)
 
-            if self._llm and self.evolution_mode != "cursor":
+            use_ollama_fallback = (
+                self._llm
+                and self.evolution_mode != "cursor"
+                and not self.cursor.repo_url
+            )
+            if use_ollama_fallback:
                 logger.info("Running local LLM self-evolution (Ollama fallback)")
                 local = LocalCodeEvolver(PROJECT_ROOT, self._llm)
                 local_result = await local.evolve(cursor_prompt)
@@ -369,25 +506,40 @@ class LearningService:
             ),
         }
 
-    def _finish_cloud_pr(self, improvement_id: int, run_result) -> dict[str, Any]:
+    def _finish_cloud_repo(self, improvement_id: int, run_result) -> dict[str, Any]:
         self._last_evolve_at = datetime.now(timezone.utc)
         self.memory.mark_feature_requests_processed()
-        summary = (run_result.result_text or "Изменения в репозитории")[:500]
+        summary = (run_result.result_text or "Изменения отправлены в GitHub")[:500]
         self.memory.update_improvement(
             improvement_id,
             "completed",
             cursor_run_id=run_result.run_id,
             result_summary=summary,
         )
-        pr_hint = f" PR: {run_result.pr_url}" if run_result.pr_url else ""
+        parts = ["Cursor Cloud завершил работу."]
+        if run_result.pr_url:
+            parts.append(f"Pull Request: {run_result.pr_url}")
+        elif run_result.branch:
+            parts.append(f"Ветка: {run_result.branch}")
+        if run_result.agent_id:
+            parts.append(f"Статус: https://cursor.com/agents/{run_result.agent_id}")
+        parts.append("Выполните git pull и перезапустите ассистента.")
         return {
             "success": True,
-            "message": (
-                f"Cursor Cloud завершил работу.{pr_hint} "
-                "Скачайте изменения из GitHub и перезапустите ассистента."
-            ),
+            "message": " ".join(parts),
             "run_id": run_result.run_id,
         }
+
+    def _finish_cursor_failure(self, improvement_id: int, run_result) -> dict[str, Any]:
+        error = run_result.error or "Неизвестная ошибка Cursor"
+        dashboard = (
+            f" https://cursor.com/agents/{run_result.agent_id}"
+            if run_result.agent_id
+            else ""
+        )
+        message = f"Cursor Cloud не завершил улучшение: {error}.{dashboard}"
+        self.memory.update_improvement(improvement_id, "failed", result_summary=error)
+        return {"success": False, "message": message}
 
     def _finish_evolution(self, improvement_id: int, run_result, via: str = "Cursor") -> dict[str, Any]:
         self._last_evolve_at = datetime.now(timezone.utc)
@@ -421,6 +573,13 @@ class LearningService:
             parts.append(
                 "Пользователь просил добавить:\n" + "\n".join(feat_lines)
                 + "\nДля реализации предложи trigger_self_improvement или hotkey саморазвития."
+            )
+
+        roadmap_path = PROJECT_ROOT / "data" / "evolution_roadmap.md"
+        if roadmap_path.exists():
+            parts.append(
+                "Есть дорожная карта саморазвития (data/evolution_roadmap.md): "
+                "циклы A–F. При запросе «развивайся» следуй текущему приоритету roadmap."
             )
 
         if not parts:

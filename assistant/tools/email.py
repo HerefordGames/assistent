@@ -21,6 +21,23 @@ def _smtp_settings() -> dict[str, Any]:
     }
 
 
+def email_config_status() -> dict[str, Any]:
+    settings = _smtp_settings()
+    configured = bool(settings["user"] and settings["password"])
+    return {
+        "success": True,
+        "configured": configured,
+        "host": settings["host"],
+        "port": settings["port"],
+        "user": settings["user"] or None,
+        "message": (
+            "Почта настроена."
+            if configured
+            else "Почта не настроена. Укажите SMTP_USER и SMTP_PASSWORD в .env."
+        ),
+    }
+
+
 def _send_sync(
     to: str,
     subject: str,
@@ -74,6 +91,10 @@ def _send_sync(
         "success": True,
         "message": f"Письмо отправлено на {to}",
     }
+
+
+async def check_email_config() -> dict[str, Any]:
+    return email_config_status()
 
 
 async def send_email(

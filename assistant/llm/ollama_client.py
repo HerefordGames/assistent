@@ -37,7 +37,7 @@ class OllamaClient(LLMClient):
             logger.error("Ollama error: %s", exc)
             raise RuntimeError(
                 f"Ollama недоступна: {exc}. "
-                "Перезапустите Ollama или добавьте DEEPSEEK_API_KEY в .env."
+                "Перезапустите Ollama с OLLAMA_NUM_GPU=0 или используйте саморазвитие через Cursor."
             ) from exc
         message = response.get("message", {})
         content = message.get("content") or ""

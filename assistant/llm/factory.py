@@ -4,31 +4,30 @@ import logging
 
 from assistant.config import AppConfig
 from assistant.llm.base import LLMClient
+from assistant.llm.fallback_client import FallbackLLMClient
 from assistant.llm.ollama_client import OllamaClient
 from assistant.llm.openai_compatible_client import OpenAICompatibleClient
 
 logger = logging.getLogger(__name__)
 
-DEEPSEEK_BASE_URL = "https://api.deepseek.com"
-
 
 def create_llm_client(config: AppConfig) -> tuple[LLMClient, str]:
-    """Create LLM client. Falls back to Ollama if API key is missing."""
+    """Create LLM client with optional DeepSeek GPU fallback for Ollama."""
     provider = config.llm_provider
 
+    deepseek = None
+    if config.deepseek_api_key:
+        deepseek = OpenAICompatibleClient(
+            api_key=config.deepseek_api_key,
+            model=config.deepseek_model,
+            base_url=config.deepseek_base_url,
+        )
+
     if provider == "deepseek":
-        if config.deepseek_api_key:
-            return (
-                OpenAICompatibleClient(
-                    api_key=config.deepseek_api_key,
-                    model=config.deepseek_model,
-                    base_url=config.deepseek_base_url,
-                ),
-                "deepseek",
-            )
+        if deepseek:
+            return deepseek, "deepseek"
         logger.warning(
-            "DEEPSEEK_API_KEY не задан — использую Ollama (%s). "
-            "Добавьте ключ в .env для диалога через DeepSeek.",
+            "DEEPSEEK_API_KEY не задан — использую Ollama (%s).",
             config.ollama_model,
         )
         provider = "ollama"
@@ -48,7 +47,16 @@ def create_llm_client(config: AppConfig) -> tuple[LLMClient, str]:
         )
         provider = "ollama"
 
-    return (
-        OllamaClient(host=config.ollama_host, model=config.ollama_model),
-        "ollama",
-    )
+    ollama = OllamaClient(host=config.ollama_host, model=config.ollama_model)
+    if deepseek:
+        logger.info("Ollama primary with DeepSeek GPU fallback enabled")
+        return (
+            FallbackLLMClient(
+                primary=ollama,
+                fallback=deepseek,
+                primary_name="ollama",
+                fallback_name="deepseek",
+            ),
+            "ollama",
+        )
+    return ollama, "ollama"

@@ -15,8 +15,13 @@ logger = logging.getLogger(__name__)
 class TextToSpeech:
     def __init__(self, voice: str = "ru-RU-DmitryNeural") -> None:
         self.voice = voice
-        self._lock = asyncio.Lock()
+        self._lock: asyncio.Lock | None = None
         self._init_pygame()
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     def _init_pygame(self) -> None:
         if not pygame.mixer.get_init():
@@ -26,7 +31,7 @@ class TextToSpeech:
         if not text or not text.strip():
             return
 
-        async with self._lock:
+        async with self._get_lock():
             logger.info("TTS: %s", text)
             communicate = edge_tts.Communicate(text.strip(), self.voice)
             with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assistant.config import PROJECT_ROOT
+from assistant.learning.evolution import EvolutionPlanner
 from assistant.learning.cursor_cloud import (
     CursorCloudClient,
     is_repo_validation_error,
@@ -38,6 +39,7 @@ class CursorRunResult:
     error: str | None = None
     agent_id: str | None = None
     pr_url: str | None = None
+    branch: str | None = None
     via: str = "local"
 
 
@@ -54,20 +56,31 @@ class CursorImprovementClient:
         repo_url: str = "",
         starting_ref: str = "",
         auto_create_pr: bool = False,
+        thinking_model: str = "composer-2.5",
+        two_phase_evolution: bool = True,
+        plan_timeout_seconds: int = 600,
+        create_timeout_seconds: int = 180,
     ) -> None:
         self.project_root = project_root
         self.api_key = api_key or os.getenv("CURSOR_API_KEY", "")
         self.model = model
+        self.thinking_model = thinking_model or model
+        self.two_phase_evolution = two_phase_evolution
+        self.plan_timeout_seconds = plan_timeout_seconds
+        self.create_timeout_seconds = create_timeout_seconds
         self.timeout_seconds = timeout_seconds
         self.runtime = runtime
         self.repo_url = normalize_repo_url(repo_url)
         self.starting_ref = starting_ref.strip() if self.repo_url else ""
         self.auto_create_pr = auto_create_pr
         self._prompt_backup = project_root / "data" / "last_evolution_prompt.md"
+        self._plan_backup = project_root / "data" / "last_evolution_plan.md"
+        self._planner = EvolutionPlanner()
         self._cloud = CursorCloudClient(
             api_key=self.api_key,
             model=self.model,
             timeout_seconds=self.timeout_seconds,
+            create_timeout_seconds=self.create_timeout_seconds,
         )
 
     @property
@@ -93,6 +106,62 @@ class CursorImprovementClient:
         if self.runtime == "local":
             return False
         return is_windows()
+
+    def _save_plan_backup(self, plan: str) -> None:
+        self._plan_backup.parent.mkdir(parents=True, exist_ok=True)
+        self._plan_backup.write_text(plan, encoding="utf-8")
+
+    def analyze_journal(self, journal_brief: str) -> CursorRunResult:
+        """Use Cursor thinking model in plan mode to determine improvements."""
+        if not self._should_use_cloud():
+            return CursorRunResult(
+                success=False,
+                status="unavailable",
+                run_id=None,
+                result_text="",
+                error="Анализ журнала доступен только через Cursor Cloud",
+            )
+
+        analysis_prompt = self._planner.build_cursor_analysis_prompt(journal_brief)
+        logger.info(
+            "Cursor thinking analysis: model=%s mode=plan",
+            self.thinking_model,
+        )
+        cloud = self._cloud.run_improvement(
+            analysis_prompt,
+            mode="plan",
+            model=self.thinking_model,
+            repo_url=self.repo_url,
+            starting_ref=self.starting_ref,
+            auto_create_pr=False,
+            timeout_seconds=self.plan_timeout_seconds,
+        )
+        if cloud.success and cloud.result_text:
+            self._save_plan_backup(cloud.result_text)
+        return CursorRunResult(
+            success=cloud.success,
+            status=cloud.status,
+            run_id=cloud.run_id,
+            agent_id=cloud.agent_id,
+            result_text=cloud.result_text,
+            error=cloud.error,
+            via="cloud",
+        )
+
+    def run_self_evolution(self, journal_brief: str, analysis_plan: str = "") -> CursorRunResult:
+        """Two-phase evolution: thinking analysis then code implementation."""
+        plan_text = analysis_plan
+        if self.two_phase_evolution and self._should_use_cloud() and not plan_text:
+            plan_result = self.analyze_journal(journal_brief)
+            if not plan_result.success:
+                return plan_result
+            plan_text = plan_result.result_text
+
+        impl_prompt = self._planner.build_cursor_implementation_prompt(
+            journal_brief,
+            plan_text or "Исправь ошибки журнала и реализуй запросы пользователя.",
+        )
+        return self.run_improvement(impl_prompt)
 
     def run_improvement(self, prompt: str) -> CursorRunResult:
         if not self.api_key:
@@ -210,6 +279,8 @@ class CursorImprovementClient:
             starting_ref=self.starting_ref if use_repo else "",
             auto_create_pr=self.auto_create_pr if use_repo else False,
             json_output=not use_repo,
+            mode="agent",
+            model=self.model,
         )
         if (
             not cloud.success
@@ -230,6 +301,7 @@ class CursorImprovementClient:
             result_text=cloud.result_text,
             error=cloud.error,
             pr_url=cloud.pr_url,
+            branch=cloud.branch,
             via="cloud",
         )
 

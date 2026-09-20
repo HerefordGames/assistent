@@ -111,6 +111,22 @@ class LearningMemory:
                     status TEXT NOT NULL DEFAULT 'pending',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    message TEXT NOT NULL,
+                    due_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS macros (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    description TEXT DEFAULT '',
+                    steps_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -231,6 +247,160 @@ class LearningMemory:
             )
             for row in rows
         ]
+
+    def delete_memory(self, query: str) -> int:
+        """Delete memories whose content contains query. Returns deleted count."""
+        needle = (query or "").strip()
+        if not needle:
+            return 0
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM memories WHERE lower(content) LIKE ?",
+                (f"%{needle.lower()}%",),
+            )
+            return int(cur.rowcount or 0)
+
+    def count_similar_interactions(self, fragment: str, limit: int = 50) -> int:
+        frag = (fragment or "").strip().lower()
+        if len(frag) < 4:
+            return 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT user_text FROM interactions ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return sum(1 for r in rows if frag in (r["user_text"] or "").lower())
+
+    def add_reminder(self, message: str, due_at: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO reminders (message, due_at, status, created_at)
+                VALUES (?, ?, 'pending', ?)
+                """,
+                (message, due_at, _utcnow()),
+            )
+            return int(cur.lastrowid)
+
+    def get_pending_reminders(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, message, due_at, status, created_at
+                FROM reminders WHERE status = 'pending'
+                ORDER BY due_at ASC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def pop_due_reminders(self) -> list[dict[str, Any]]:
+        now = _utcnow()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, message, due_at FROM reminders
+                WHERE status = 'pending' AND due_at <= ?
+                ORDER BY due_at ASC
+                """,
+                (now,),
+            ).fetchall()
+            due = [dict(r) for r in rows]
+            for item in due:
+                conn.execute(
+                    "UPDATE reminders SET status = 'done' WHERE id = ?",
+                    (item["id"],),
+                )
+        return due
+
+    def cancel_reminder(self, reminder_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
+                (reminder_id,),
+            )
+            return cur.rowcount > 0
+
+    def upsert_macro(
+        self,
+        name: str,
+        steps: list[dict[str, Any]],
+        description: str = "",
+    ) -> int:
+        payload = json.dumps(steps, ensure_ascii=False)
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM macros WHERE lower(name) = lower(?)",
+                (name,),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE macros SET description = ?, steps_json = ? WHERE id = ?
+                    """,
+                    (description, payload, existing["id"]),
+                )
+                return int(existing["id"])
+            cur = conn.execute(
+                """
+                INSERT INTO macros (name, description, steps_json, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (name, description, payload, _utcnow()),
+            )
+            return int(cur.lastrowid)
+
+    def list_macros(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, description, steps_json, created_at FROM macros ORDER BY name"
+            ).fetchall()
+        result = []
+        for r in rows:
+            try:
+                steps = json.loads(r["steps_json"] or "[]")
+            except json.JSONDecodeError:
+                steps = []
+            result.append(
+                {
+                    "id": r["id"],
+                    "name": r["name"],
+                    "description": r["description"],
+                    "steps": steps,
+                    "created_at": r["created_at"],
+                }
+            )
+        return result
+
+    def get_macro(self, name: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, name, description, steps_json, created_at
+                FROM macros WHERE lower(name) = lower(?)
+                """,
+                (name,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            steps = json.loads(row["steps_json"] or "[]")
+        except json.JSONDecodeError:
+            steps = []
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "description": row["description"],
+            "steps": steps,
+            "created_at": row["created_at"],
+        }
+
+    def delete_macro(self, name: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM macros WHERE lower(name) = lower(?)",
+                (name,),
+            )
+            return cur.rowcount > 0
 
     def log_reflection(self, kind: str, summary: str, context: dict[str, Any] | None = None) -> None:
         with self._connect() as conn:

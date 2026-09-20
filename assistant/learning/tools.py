@@ -32,3 +32,10 @@ async def trigger_self_improvement() -> dict[str, Any]:
 
 async def learning_stats() -> dict[str, Any]:
     return _require_service().get_stats()
+
+
+async def forget_fact(query: str) -> dict[str, Any]:
+    deleted = _require_service().memory.delete_memory(query)
+    if deleted <= 0:
+        return {"success": False, "error": f"Ничего не нашёл по «{query}»"}
+    return {"success": True, "message": f"Забыл записей: {deleted}", "deleted": deleted}
